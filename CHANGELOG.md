@@ -21,6 +21,14 @@ All notable changes to this project are documented here. The format follows [Kee
 - Consistent look across list, picker and connecting views.
 - Local locale is no longer forwarded over ssh (no more remote `setlocale` warnings).
 - Removed the Nautilus and Cursor actions.
+- Minimum supported Rust is now 1.88 (what `ratatui 0.30` already required); CI checks it.
+- Agent commands (`gv list|projects|resolve|exec|cp`) are parsed with clap; usage errors name the missing argument.
+- Internals: `search` module (fuzzy filter) and `backend::errors::is_auth` moved out of `tui`; one shared name validator and process-group kill; `rustix` replaces `/proc` and hardcoded `O_NOFOLLOW`.
+
+### Fixed
+
+- Errors such as "not authorized" were mistaken for an expired login (opening `gcloud auth login` or exiting 5); only gcloud's sign-in phrases count now.
+- Non-UTF-8 command-line arguments no longer panic.
 
 ### Security
 

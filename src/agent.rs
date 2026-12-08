@@ -6,6 +6,7 @@
 //! Side effects: reads/writes the cache, spawns gcloud (ssh/scp for `exec`/`cp`).
 use crate::{backend, model::Instance, search};
 use anyhow::Result;
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
     os::unix::process::CommandExt,
@@ -92,18 +93,22 @@ fn auth() -> Result<(), AgentError> {
 }
 
 /// A parsed agent command; see [`HELP`] for the meaning of each field.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Subcommand)]
+#[command(disable_help_flag = true)]
 pub enum Cmd {
     /// `gv list`
     List {
         /// `--project`
+        #[arg(long)]
         project: Option<String>,
         /// `--refresh`
+        #[arg(long)]
         refresh: bool,
     },
     /// `gv projects`
     Projects {
         /// `--refresh`
+        #[arg(long)]
         refresh: bool,
     },
     /// `gv resolve`
@@ -111,6 +116,7 @@ pub enum Cmd {
         /// Fuzzy VM query.
         query: String,
         /// `--project`
+        #[arg(long)]
         project: Option<String>,
     },
     /// `gv exec`
@@ -118,10 +124,13 @@ pub enum Cmd {
         /// Fuzzy VM query.
         vm: String,
         /// `--project`
+        #[arg(long)]
         project: Option<String>,
         /// `--timeout` seconds.
+        #[arg(long)]
         timeout: Option<u64>,
         /// Remote command words after `--`.
+        #[arg(last = true, required = true, num_args = 1..)]
         cmd: Vec<String>,
     },
     /// `gv cp`
@@ -131,6 +140,7 @@ pub enum Cmd {
         /// Destination; `vm:path` for remote.
         dst: String,
         /// `--project`
+        #[arg(long)]
         project: Option<String>,
     },
 }
@@ -140,102 +150,38 @@ pub fn is_agent(c: &str) -> bool {
     matches!(c, "list" | "projects" | "resolve" | "exec" | "cp")
 }
 
+/// clap mirror of the agent grammar; `parse` returns its subcommand. Help/version flags are
+/// disabled so `--help` is a usage error like any other unknown flag.
+#[derive(Parser)]
+#[command(
+    no_binary_name = true,
+    disable_help_flag = true,
+    disable_version_flag = true
+)]
+struct Raw {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
 /// Parse `args` (subcommand first, e.g. `["list", "--refresh"]`; must be non-empty and satisfy
 /// [`is_agent`]).
 ///
 /// # Errors
 /// An [`AgentError`] with code 2 on unknown flags, missing values or wrong positional count.
 pub fn parse(args: &[String]) -> Result<Cmd, AgentError> {
-    let usage = |m: String| err(2, "usage", m);
-    let name = args[0].as_str();
-    let (head, cmd) = match args.iter().position(|a| a == "--") {
-        Some(i) if name == "exec" => (&args[1..i], args[i + 1..].to_vec()),
-        _ => (&args[1..], vec![]),
-    };
-    let (mut project, mut refresh, mut timeout, mut pos) = (None, false, None, vec![]);
-    let mut it = head.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--refresh" => refresh = true,
-            "--project" => {
-                project = Some(
-                    it.next()
-                        .ok_or_else(|| usage("--project needs a value".into()))?
-                        .clone(),
-                )
-            }
-            "--timeout" => {
-                let v = it
-                    .next()
-                    .ok_or_else(|| usage("--timeout needs a value".into()))?;
-                timeout = Some(
-                    v.parse()
-                        .map_err(|_| usage(format!("bad --timeout '{v}'")))?,
-                );
-            }
-            f if f.starts_with("--") => return Err(usage(format!("unknown flag '{f}'"))),
-            _ => pos.push(a.clone()),
-        }
-    }
-    let need = |n: usize| {
-        (pos.len() == n).then_some(()).ok_or_else(|| {
-            usage(format!(
-                "gv {name}: expected {n} argument(s), got {}",
-                pos.len()
-            ))
-        })
-    };
-    // flags that do not apply to a command are usage errors, not silently ignored
-    let bad = |ok: bool, f: &str| {
-        (!ok)
-            .then(|| usage(format!("gv {name}: {f} not supported")))
-            .map_or(Ok(()), Err)
-    };
-    match name {
-        "list" => {
-            need(0)?;
-            bad(timeout.is_none(), "--timeout")?;
-            Ok(Cmd::List { project, refresh })
-        }
-        "projects" => {
-            need(0)?;
-            bad(
-                project.is_none() && timeout.is_none(),
-                "--project/--timeout",
-            )?;
-            Ok(Cmd::Projects { refresh })
-        }
-        "resolve" => {
-            need(1)?;
-            bad(!refresh && timeout.is_none(), "--refresh/--timeout")?;
-            Ok(Cmd::Resolve {
-                query: pos.remove(0),
-                project,
-            })
-        }
-        "exec" => {
-            need(1)?;
-            bad(!refresh, "--refresh")?;
-            if cmd.is_empty() {
-                return Err(usage(
-                    "gv exec <vm> -- <cmd...>: missing command after --".into(),
-                ));
-            }
-            Ok(Cmd::Exec {
-                vm: pos.remove(0),
-                project,
-                timeout,
-                cmd,
-            })
-        }
-        _ => {
-            need(2)?;
-            bad(!refresh && timeout.is_none(), "--refresh/--timeout")?;
-            Ok(Cmd::Cp {
-                dst: pos.remove(1),
-                src: pos.remove(0),
-                project,
-            })
+    match Raw::try_parse_from(args) {
+        Ok(raw) => Ok(raw.cmd),
+        Err(e) => {
+            // clap's message runs to the first blank line; the rest is the Usage block
+            let s = e.render().to_string();
+            let lines: Vec<&str> = s
+                .lines()
+                .take_while(|l| !l.trim().is_empty())
+                .map(str::trim)
+                .collect();
+            let msg = lines.join(" ");
+            let msg = msg.strip_prefix("error: ").unwrap_or(&msg).to_owned();
+            Err(err(2, "usage", msg))
         }
     }
 }

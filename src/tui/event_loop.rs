@@ -62,64 +62,64 @@ pub(super) fn event_loop(
         app.tick += 1;
         term.draw(|f| ui::draw(f, app))?;
 
-        if event::poll(Duration::from_millis(80))? {
-            if let Event::Key(k) = event::read()? {
-                match app.key(k) {
-                    Cmd::None => {}
-                    Cmd::Quit => {
-                        kill_preflight(&pid);
-                        return Ok(None);
-                    }
-                    Cmd::Cancel => {
-                        attempt += 1; // late Connected from the killed preflight is stale
-                        ready.clear();
-                        kill_preflight(&pid);
-                    }
-                    Cmd::Act(a, i) if demo => return Ok(app.project.clone().map(|p| (a, p, i))),
-                    Cmd::Act(a, i) => {
-                        let Some(p) = app.project.clone() else {
-                            continue;
-                        };
-                        kill_preflight(&pid);
-                        attempt += 1;
-                        ready.clear();
-                        pid = Arc::new(AtomicU32::new(0));
-                        let known = fresh
-                            .take()
-                            .filter(|(k, _)| *k == argv_key(a, &p, &i))
-                            .map(|(_, v)| v);
-                        preflight(tx.clone(), attempt, a, p, i.clone(), pid.clone(), known);
-                        app.connecting = Some(Connecting {
-                            action: a,
-                            vm: i,
-                            started: Instant::now(),
-                            failed: None,
-                            detail: String::new(),
-                            done: None,
-                            stage: Stage::Preparing,
-                        });
-                    }
-                    Cmd::Refresh => refresh(app, tx, demo, true, false),
-                    Cmd::Switch(id) => {
-                        let cached = if demo {
-                            None
-                        } else {
-                            backend::cached_instances(&id)
-                        };
-                        app.switch(id, cached);
-                        refresh(app, tx, demo, false, true);
-                    }
-                    // only IPs go to the clipboard; anything else is ignored
-                    Cmd::Copy(ip) if ip.parse::<std::net::IpAddr>().is_ok() => {
-                        let ok = copy(&ip);
-                        app.note = Some(if ok {
-                            format!("✓ Copied {ip}")
-                        } else {
-                            "✕ Can't copy: install wl-copy or xclip".into()
-                        });
-                    }
-                    Cmd::Copy(_) => {}
+        if event::poll(Duration::from_millis(80))?
+            && let Event::Key(k) = event::read()?
+        {
+            match app.key(k) {
+                Cmd::None => {}
+                Cmd::Quit => {
+                    kill_preflight(&pid);
+                    return Ok(None);
                 }
+                Cmd::Cancel => {
+                    attempt += 1; // late Connected from the killed preflight is stale
+                    ready.clear();
+                    kill_preflight(&pid);
+                }
+                Cmd::Act(a, i) if demo => return Ok(app.project.clone().map(|p| (a, p, i))),
+                Cmd::Act(a, i) => {
+                    let Some(p) = app.project.clone() else {
+                        continue;
+                    };
+                    kill_preflight(&pid);
+                    attempt += 1;
+                    ready.clear();
+                    pid = Arc::new(AtomicU32::new(0));
+                    let known = fresh
+                        .take()
+                        .filter(|(k, _)| *k == argv_key(a, &p, &i))
+                        .map(|(_, v)| v);
+                    preflight(tx.clone(), attempt, a, p, i.clone(), pid.clone(), known);
+                    app.connecting = Some(Connecting {
+                        action: a,
+                        vm: i,
+                        started: Instant::now(),
+                        failed: None,
+                        detail: String::new(),
+                        done: None,
+                        stage: Stage::Preparing,
+                    });
+                }
+                Cmd::Refresh => refresh(app, tx, demo, true, false),
+                Cmd::Switch(id) => {
+                    let cached = if demo {
+                        None
+                    } else {
+                        backend::cached_instances(&id)
+                    };
+                    app.switch(id, cached);
+                    refresh(app, tx, demo, false, true);
+                }
+                // only IPs go to the clipboard; anything else is ignored
+                Cmd::Copy(ip) if ip.parse::<std::net::IpAddr>().is_ok() => {
+                    let ok = copy(&ip);
+                    app.note = Some(if ok {
+                        format!("✓ Copied {ip}")
+                    } else {
+                        "✕ Can't copy: install wl-copy or xclip".into()
+                    });
+                }
+                Cmd::Copy(_) => {}
             }
         }
 
@@ -206,26 +206,25 @@ pub(super) fn event_loop(
             .as_ref()
             .and_then(|c| c.done)
             .is_some_and(|t| t.elapsed() >= Duration::from_millis(250))
+            && let (Some(c), Some(p)) = (app.connecting.take(), app.project.clone())
         {
-            if let (Some(c), Some(p)) = (app.connecting.take(), app.project.clone()) {
-                let direct_ok = !app.iap;
-                let fail = if ready.is_empty() {
-                    run_ssh(term, c.action, &p, &c.vm, direct_ok)
-                } else {
-                    run_session(term, ssh_command(&ready), c.action, &c.vm, direct_ok)
-                };
-                let Some((b, err)) = fail else {
-                    return Ok(None);
-                };
-                app.connecting = Some(Connecting {
-                    failed: Some(b),
-                    detail: tail_detail(&err),
-                    started: Instant::now(),
-                    done: None,
-                    stage: Stage::Preparing,
-                    ..c
-                });
-            }
+            let direct_ok = !app.iap;
+            let fail = if ready.is_empty() {
+                run_ssh(term, c.action, &p, &c.vm, direct_ok)
+            } else {
+                run_session(term, ssh_command(&ready), c.action, &c.vm, direct_ok)
+            };
+            let Some((b, err)) = fail else {
+                return Ok(None);
+            };
+            app.connecting = Some(Connecting {
+                failed: Some(b),
+                detail: tail_detail(&err),
+                started: Instant::now(),
+                done: None,
+                stage: Stage::Preparing,
+                ..c
+            });
         }
 
         // auth failure: leave the TUI, let gcloud prompt on the tty, come back and retry once

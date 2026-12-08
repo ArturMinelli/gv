@@ -118,6 +118,22 @@ fn auth_failure_is_exit_5() {
 }
 
 #[test]
+fn non_utf8_argument_is_exit_1_not_panic() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let sb = Sandbox::new("utf8");
+    sb.gcloud(&sb.happy_gcloud("echo tok"));
+
+    let out = sb
+        .gv(&["list"])
+        .arg(std::ffi::OsStr::from_bytes(b"\xff"))
+        .output()
+        .unwrap();
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(stderr.contains("UTF-8"), "{stderr}");
+}
+
+#[test]
 fn unknown_flag_is_usage_exit_2() {
     let sb = Sandbox::new("usage");
     sb.gcloud(&sb.happy_gcloud("echo tok"));
@@ -188,4 +204,54 @@ fn secret_file_env_filtering() {
         stdout.contains(r#""id":"none""#) && !stdout.contains("bar"),
         "untrusted secret was used: {stdout}"
     );
+}
+
+#[test]
+fn flag_not_applicable_to_command_is_usage() {
+    let sb = Sandbox::new("notapplicable");
+    sb.gcloud(&sb.happy_gcloud("echo tok"));
+
+    let out = sb.run(&["list", "--timeout", "3"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains(r#""error":"usage""#), "{stderr}");
+}
+
+#[test]
+fn exec_without_command_is_usage() {
+    let sb = Sandbox::new("nocmd");
+    sb.gcloud(&sb.happy_gcloud("echo tok"));
+
+    let out = sb.run(&["exec", "web", "--project", "p1"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains(r#""error":"usage""#), "{stderr}");
+}
+
+#[test]
+fn equals_form_matches_two_token_form() {
+    let sb = Sandbox::new("equals");
+    sb.gcloud(&sb.happy_gcloud("echo tok"));
+
+    let out = sb.run(&["list", "--project=p1", "--refresh"]);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", text(&out.stderr));
+    let t = stdout.trim();
+    assert!(
+        t.starts_with('[') && t.ends_with(']'),
+        "not a JSON array: {t}"
+    );
+    assert!(t.contains(r#""name":"web""#), "{t}");
+}
+
+#[test]
+fn resolve_without_query_is_usage() {
+    let sb = Sandbox::new("noquery");
+    sb.gcloud(&sb.happy_gcloud("echo tok"));
+
+    let out = sb.run(&["resolve"]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains(r#""error":"usage""#), "{stderr}");
+    assert!(stderr.to_lowercase().contains("query"), "{stderr}");
 }

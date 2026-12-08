@@ -12,7 +12,7 @@ const CONTROL_PERSIST: u32 = 60;
 /// ssh ControlPath (dir is private to the user so the socket can't be hijacked); None = multiplexing off.
 pub(super) fn control_path() -> Option<String> {
     use std::os::unix::fs::DirBuilderExt;
-    let uid = backend::fsutil::my_uid()?; // fail closed
+    let uid = backend::fsutil::my_uid();
     let dir = match std::env::var("XDG_RUNTIME_DIR") {
         Ok(d) if !d.is_empty() => format!("{d}/gv"),
         _ => format!("/tmp/gv-{}", std::env::var("USER").unwrap_or_default()),

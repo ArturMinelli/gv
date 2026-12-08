@@ -21,12 +21,10 @@ pub fn parse_config_project(text: &str) -> Option<String> {
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             in_core = line == "[core]";
-        } else if in_core {
-            if let Some((k, v)) = line.split_once('=') {
-                let v = v.trim();
-                if k.trim() == "project" && !v.is_empty() {
-                    return Some(v.to_string());
-                }
+        } else if in_core && let Some((k, v)) = line.split_once('=') {
+            let v = v.trim();
+            if k.trim() == "project" && !v.is_empty() {
+                return Some(v.to_string());
             }
         }
     }
@@ -66,13 +64,12 @@ fn secret_path() -> PathBuf {
 }
 
 /// `Some(true)` = trusted, `Some(false)` = exists but untrusted, `None` = absent.
-/// Fails closed (untrusted) when our uid is unknown.
 fn secret_trusted() -> Option<bool> {
     let meta = std::fs::metadata(secret_path()).ok()?;
-    Some(
-        crate::backend::fsutil::my_uid()
-            .is_some_and(|u| crate::backend::fsutil::private_file(&meta, u)),
-    )
+    Some(crate::backend::fsutil::private_file(
+        &meta,
+        crate::backend::fsutil::my_uid(),
+    ))
 }
 
 /// One-line warning if `~/.gcloud/secret` exists but is being ignored. Print it before the TUI

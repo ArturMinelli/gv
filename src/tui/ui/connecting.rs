@@ -100,7 +100,7 @@ pub(super) fn broken_route(vm: &str, tick: usize, width: usize) -> Line<'static>
     let vm = &short_vm(vm, width);
     let n = width.saturating_sub(24 + w(vm)).clamp(8, 40);
     let (a, b) = (n / 2, n - n / 2);
-    let x = if tick / 2 % 2 == 0 { fg(RED) } else { fg(DIM) };
+    let x = if tick % 4 < 2 { fg(RED) } else { fg(DIM) };
     Line::from(vec![
         Span::styled("you ●", fg(ACCENT)),
         Span::styled(format!(" {}", "━".repeat(a)), fg(ACCENT)),

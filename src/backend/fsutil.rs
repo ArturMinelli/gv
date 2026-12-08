@@ -1,15 +1,15 @@
 //! Small filesystem trust helpers shared by the cache, the secret file and the ssh ControlPath.
 //!
-//! Everything here fails closed: when our uid cannot be determined, nothing is trusted.
+//! Everything here fails closed: anything not owned by our uid, or not private, is not trusted.
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::Path,
 };
 
-/// Our real uid, from `getuid(2)` via rustix. Always available on Unix.
-pub fn my_uid() -> Option<u32> {
-    Some(rustix::process::getuid().as_raw())
+/// Our real uid, from `getuid(2)` via rustix.
+pub fn my_uid() -> u32 {
+    rustix::process::getuid().as_raw()
 }
 
 /// A real (non-symlink) directory owned by `uid` that nobody else can write to; a laxer mode
@@ -33,7 +33,7 @@ pub fn private_file(m: &fs::Metadata, uid: u32) -> bool {
 /// on the open handle. `None` if untrusted, unreadable or larger than `max` bytes.
 pub fn read_private(p: &Path, max: u64) -> Option<(Vec<u8>, fs::Metadata)> {
     use std::{io::Read, os::unix::fs::OpenOptionsExt};
-    let uid = my_uid()?;
+    let uid = my_uid();
     let f = fs::OpenOptions::new()
         .read(true)
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn trust_predicates() {
-        let uid = my_uid().expect("uid");
+        let uid = my_uid();
         let d = std::env::temp_dir().join(format!("gv-fsutil-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();

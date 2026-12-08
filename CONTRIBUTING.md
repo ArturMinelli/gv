@@ -12,7 +12,7 @@ cargo clippy --all-targets -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --no-deps
 ```
 
-Never point manual testing at VMs you do not own; `--demo` is the safe default. CI runs the same four checks on Linux. Rust 1.85+.
+Never point manual testing at VMs you do not own; `--demo` is the safe default. CI runs the same four checks on Linux. Rust 1.88+.
 
 ## Architecture tour
 

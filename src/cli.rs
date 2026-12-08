@@ -71,7 +71,12 @@ pub fn main() -> ! {
     if let Some(w) = backend::secret_file_warning() {
         eprintln!("{w}"); // before any TUI/alt screen
     }
-    let code = match run(std::env::args().skip(1).collect()) {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|a| a.into_string())
+        .collect::<Result<Vec<_>, _>>();
+    let args = args.map_err(|_| Usage("arguments must be valid UTF-8".into()).into());
+    let code = match args.and_then(run) {
         Ok(c) => c,
         Err(e) => {
             if let Some(u) = e.downcast_ref::<Usage>() {

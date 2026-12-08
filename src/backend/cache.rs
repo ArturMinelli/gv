@@ -26,10 +26,9 @@ const MAX_FIELD: usize = 128;
 
 /// The cache directory, created `0700` if missing and re-verified on every call: it must be a
 /// real directory (not a symlink) owned by our real uid and not group/other writable (a laxer
-/// mode of our own directory is repaired to `0700`). `None` (cache disabled) otherwise, or when
-/// our uid is unknown.
+/// mode of our own directory is repaired to `0700`). `None` (cache disabled) otherwise.
 fn dir() -> Option<PathBuf> {
-    let uid = fsutil::my_uid()?;
+    let uid = fsutil::my_uid();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
@@ -138,6 +137,7 @@ pub fn store_instances(project: &str, i: &[Instance]) {
 
 const MAX_ARGV: usize = 200;
 
+// shortcut: read-modify-write is not locked, so two gv processes can drop each other's entry (writes stay atomic, worst case is one extra dry-run); add a lock file if it ever matters.
 fn load_argv() -> Vec<(String, Vec<String>)> {
     let Some((mut v, _)) =
         dir().and_then(|d| load::<Vec<(String, Vec<String>)>>(&d.join("ssh-argv.json")))
