@@ -110,6 +110,7 @@ gv ssh [--iap] [query]   pre-filtered picker; a single match connects at once
 gv refresh               refetch projects + instances into the cache
 gv --demo                canned data, no gcloud (combine with the commands above)
 gv --help                help; `gv help agent` for the agent commands
+gv --version             print the version
 ```
 
 ### Agent / JSON mode

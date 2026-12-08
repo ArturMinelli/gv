@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - Dual license: `MIT OR Apache-2.0`.
+- `gv --version` / `-V`.
 - Fuzzy-search TUI for GCP VMs: project picker, VM list with colorblind-safe status glyphs and a state column, copy IP (`^y`).
 - ssh and ssh through IAP (`^t`, `gv ssh --iap`); `gv ssh <query>` connects at once on a single match.
 - Animated connecting screen with background preflight (dry-run, ssh probe via ControlMaster), honest stage labels, and in-TUI failure screens with retry and IAP fallback.

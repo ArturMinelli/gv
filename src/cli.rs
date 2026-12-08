@@ -12,6 +12,11 @@ use crate::{
 use anyhow::Result;
 use std::io::IsTerminal;
 
+/// `gv <version>`, as printed by `gv --version`.
+pub fn version() -> String {
+    format!("gv {}", env!("CARGO_PKG_VERSION"))
+}
+
 /// Help text for the interactive commands (`gv --help` appends [`agent::HELP`]).
 pub const HELP: &str = "gv - pick a GCP VM and connect
 
@@ -21,7 +26,7 @@ usage:
   gv ssh [--iap] [query]  pre-filtered picker; a single match connects at once
                      --iap tunnels through Identity-Aware Proxy
   gv refresh         refetch projects + instances into the cache
-  gv --help
+  gv --help | --version
 
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp  (see `gv help agent`)
 
@@ -105,6 +110,10 @@ fn run(mut args: Vec<String>) -> Result<i32> {
 
     match args.first().map(String::as_str) {
         None => {}
+        Some("-V" | "--version") => {
+            println!("{}", version());
+            return Ok(0);
+        }
         Some("-h" | "--help" | "help") => {
             println!("{HELP}\n\n{}", agent::HELP);
             return Ok(0);
@@ -176,6 +185,12 @@ mod tests {
     fn usage_errors() {
         assert!(usage_err(&["bogus"]).starts_with("usage: unknown command 'bogus'"));
         assert!(usage_err(&["ssh", "--nope"]).starts_with("usage: unknown option '--nope'"));
+    }
+
+    #[test]
+    fn version_matches_package() {
+        assert_eq!(version(), format!("gv {}", env!("CARGO_PKG_VERSION")));
+        assert!(HELP.contains("--version"));
     }
 
     #[test]
