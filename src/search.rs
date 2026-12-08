@@ -1,6 +1,6 @@
 //! Tiny subsequence fuzzy matcher. Indices are char positions, for highlighting.
 //!
-//! Also the pure VM filter used by `tui` and `agent`: [`rows`] makes the searchable fields, [`matches`] ranks them.
+//! Also the pure VM filter used by `tui` and `agent`: [`rows`] makes the searchable fields, [`matches()`] ranks them.
 
 use crate::model::Instance;
 
