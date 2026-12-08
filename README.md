@@ -54,7 +54,7 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 
 ## Install
 
-Prebuilt binaries (Linux and macOS, no Rust needed):
+Prebuilt binaries (Linux x86_64 and aarch64, no Rust needed):
 
 ```sh
 curl -LsSf https://github.com/ArturMinelli/gv/releases/latest/download/gv-installer.sh | sh
