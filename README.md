@@ -161,15 +161,15 @@ Exit codes:
 
 ### Use with coding agents
 
-The repo ships a skill for Claude Code-style agents at `skills/gv/SKILL.md`. Install it for your user:
+`gv` embeds a skill for Claude Code-style agents (source: `skills/gv/SKILL.md`). Install it for your user:
 
 ```sh
-mkdir -p ~/.claude/skills && cp -r skills/gv ~/.claude/skills/
-# or symlink to follow updates after git pull:
-ln -s "$PWD/skills/gv" ~/.claude/skills/gv
+gv skill install                         # ~/.claude/skills/gv/SKILL.md
+gv skill install --dir .claude/skills    # or just for one project
+gv skill print > SKILL.md                # any other agent
 ```
 
-It can also go in a project's `.claude/skills/`.
+Re-run `gv skill install` after upgrading `gv` to update it.
 
 ## How connecting works
 
