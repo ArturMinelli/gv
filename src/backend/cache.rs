@@ -1,0 +1,320 @@
+//! On-disk cache of projects, instances and resolved ssh argv.
+//!
+//! Lives in `$XDG_CACHE_HOME/gv` (or `~/.cache/gv`); the directory is created `0700` and files
+//! `0600`, written atomically (unique temp file + rename). The directory is re-verified on every use
+//! (real dir, our uid, not group/other writable) and each file must be a regular, non-symlink
+//! file of ours with mode `0600`, else the cache is skipped. An `XDG_CACHE_HOME` not owned by us
+//! is ignored. Reads are untrusted input: oversized files are skipped and
+//! entries with names that are not plain `[a-z0-9._-]` identifiers are dropped. Writes are
+//! best-effort and silently ignore I/O errors.
+
+use crate::backend::{fsutil, sshargv::argv_ok};
+use crate::model::{Instance, Project};
+use serde::{Serialize, de::DeserializeOwned};
+use std::{
+    fs,
+    io::Write,
+    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+const MAX_FILE: u64 = 4 << 20;
+const MAX_ENTRIES: usize = 5000;
+const MAX_FIELD: usize = 128;
+
+/// The cache directory, created `0700` if missing and re-verified on every call: it must be a
+/// real directory (not a symlink) owned by our real uid and not group/other writable (a laxer
+/// mode of our own directory is repaired to `0700`). `None` (cache disabled) otherwise, or when
+/// our uid is unknown.
+fn dir() -> Option<PathBuf> {
+    let uid = fsutil::my_uid()?;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let xdg = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| fs::metadata(p).ok().is_none_or(|m| m.uid() == uid)); // missing: created below
+    let d = xdg.or_else(|| home.map(|h| h.join(".cache")))?.join("gv");
+    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
+    fsutil::private_dir(&d, uid).then_some(d)
+}
+
+fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
+    let (bytes, meta) = fsutil::read_private(path, MAX_FILE)?;
+    let age = meta.modified().ok()?.elapsed().unwrap_or_default();
+    Some((serde_json::from_slice(&bytes).ok()?, age))
+}
+
+static TMP: AtomicU64 = AtomicU64::new(0);
+
+fn store<T: Serialize + ?Sized>(path: &Path, v: &T) {
+    let _ = (|| -> Option<()> {
+        dir()?; // re-verify trust right before writing
+        let bytes = serde_json::to_vec(v).ok()?;
+        // unique per pid and call; on a name collision just take the next number
+        for _ in 0..8 {
+            let mut t = path.as_os_str().to_owned();
+            t.push(format!(
+                ".tmp{}-{}",
+                std::process::id(),
+                TMP.fetch_add(1, Ordering::Relaxed)
+            ));
+            let tmp = PathBuf::from(t);
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)
+            {
+                Ok(mut f) => {
+                    if f.write_all(&bytes).is_err() || fs::rename(&tmp, path).is_err() {
+                        let _ = fs::remove_file(&tmp);
+                    }
+                    return Some(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(_) => return None,
+            }
+        }
+        None
+    })();
+}
+
+fn name_ok(s: &str) -> bool {
+    s.len() <= MAX_FIELD
+        && s.as_bytes()
+            .first()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.bytes().all(|c| {
+            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
+        })
+}
+
+fn short(s: &str) -> bool {
+    s.len() <= MAX_FIELD && !s.chars().any(char::is_control)
+}
+
+fn keep<T>(mut v: Vec<T>, ok: impl Fn(&T) -> bool) -> Vec<T> {
+    v.retain(ok);
+    v.truncate(MAX_ENTRIES);
+    v
+}
+
+fn inst_file(project: &str) -> Option<PathBuf> {
+    let safe: String = project
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "-_.".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Some(dir()?.join(format!("instances-{safe}.json")))
+}
+
+/// Cached projects and the cache file's age, or `None` on a miss or unreadable file.
+pub fn cached_projects() -> Option<(Vec<Project>, Duration)> {
+    let (p, age) = load::<Vec<Project>>(&dir()?.join("projects.json"))?;
+    Some((keep(p, |p| name_ok(&p.id) && short(&p.name)), age))
+}
+/// Cached instances of `project` and the cache file's age; invalid entries are filtered out.
+pub fn cached_instances(project: &str) -> Option<(Vec<Instance>, Duration)> {
+    let (i, age) = load::<Vec<Instance>>(&inst_file(project)?)?;
+    let ok = |i: &Instance| {
+        name_ok(&i.name)
+            && name_ok(&i.zone)
+            && [&i.status, &i.machine_type].iter().all(|s| short(s))
+            && [&i.ip, &i.internal_ip]
+                .iter()
+                .all(|s| s.as_deref().is_none_or(short))
+    };
+    Some((keep(i, ok), age))
+}
+/// Write the project list to the cache (best-effort; writes `projects.json`).
+pub fn store_projects(p: &[Project]) {
+    if let Some(d) = dir() {
+        store(&d.join("projects.json"), p)
+    }
+}
+/// Write `project`'s instance list to the cache (best-effort; writes `instances-<project>.json`).
+pub fn store_instances(project: &str, i: &[Instance]) {
+    if let Some(f) = inst_file(project) {
+        store(&f, i)
+    }
+}
+
+const MAX_ARGV: usize = 200;
+
+fn load_argv() -> Vec<(String, Vec<String>)> {
+    let Some((mut v, _)) =
+        dir().and_then(|d| load::<Vec<(String, Vec<String>)>>(&d.join("ssh-argv.json")))
+    else {
+        return vec![];
+    };
+    v.retain(|(k, a)| short(k) && argv_ok(a));
+    v.truncate(MAX_ARGV);
+    v
+}
+
+fn put_argv(
+    mut v: Vec<(String, Vec<String>)>,
+    key: &str,
+    argv: Option<Vec<String>>,
+) -> Vec<(String, Vec<String>)> {
+    v.retain(|(k, _)| k != key);
+    if let Some(a) = argv {
+        v.insert(0, (key.into(), a));
+    }
+    v.truncate(MAX_ARGV);
+    v
+}
+
+fn save_argv(v: &[(String, Vec<String>)]) {
+    if let Some(d) = dir() {
+        store(&d.join("ssh-argv.json"), v)
+    }
+}
+
+/// Cached ssh argv for a "project|vm|zone|action" key.
+pub fn cached_argv(key: &str) -> Option<Vec<String>> {
+    load_argv()
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, a)| a)
+}
+/// Remember the ssh argv for `key`. Ignored unless the argv passes the safety check
+/// (see [`argv_ok`]); this is what makes replaying it safe.
+pub fn store_argv(key: &str, argv: &[String]) {
+    if argv_ok(argv) && short(key) {
+        save_argv(&put_argv(load_argv(), key, Some(argv.to_vec())))
+    }
+}
+/// Forget the cached argv for `key` (e.g. after it stopped working).
+pub fn drop_argv(key: &str) {
+    save_argv(&put_argv(load_argv(), key, None))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn name_validation() {
+        assert!(name_ok("web-1.a_b"));
+        assert!(name_ok("0x"));
+        for bad in ["", "-x", ".x", "A", "a/b", "a b", "a\u{e9}"] {
+            assert!(!name_ok(bad), "{bad}");
+        }
+        let long = "a".repeat(MAX_FIELD + 1);
+        assert!(!name_ok(&long));
+    }
+
+    #[test]
+    fn roundtrip_and_corruption() {
+        let d = std::env::temp_dir().join(format!("gv-test-{}", std::process::id()));
+        // only test in this crate touching XDG_CACHE_HOME
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        assert!(cached_projects().is_none());
+        let p = vec![Project {
+            id: "a".into(),
+            name: "A".into(),
+        }];
+        store_projects(&p);
+        assert_eq!(cached_projects().unwrap().0, p);
+        let i = vec![Instance {
+            name: "n".into(),
+            zone: "z".into(),
+            status: "RUNNING".into(),
+            ip: None,
+            internal_ip: Some("10.0.0.1".into()),
+            machine_type: "e2".into(),
+        }];
+        store_instances("proj/x", &i);
+        assert_eq!(cached_instances("proj/x").unwrap().0, i);
+        w600(&d.join("gv").join("projects.json"), b"{oops");
+        assert!(cached_projects().is_none());
+        // empty, truncated, wrong shape, old schema, binary: all ignored, then rebuilt by store
+        for bad in [
+            &b""[..],
+            b"[{\"id\":\"a\"",
+            b"{\"a\":1}",
+            b"[{\"projectId\":\"x\"}]",
+            b"\xff\xfe\x00",
+        ] {
+            w600(&d.join("gv").join("projects.json"), bad);
+            assert!(cached_projects().is_none());
+            w600(&d.join("gv").join("instances-proj_x.json"), bad);
+            assert!(cached_instances("proj/x").is_none());
+        }
+        store_projects(&p);
+        assert_eq!(cached_projects().unwrap().0, p);
+
+        // control/bidi chars in cached fields drop the entry
+        store_projects(&[Project {
+            id: "a".into(),
+            name: "x\u{1b}[31m".into(),
+        }]);
+        assert!(cached_projects().unwrap().0.is_empty());
+        store_projects(&p);
+
+        // a group-readable cache file is ignored
+        let pf = d.join("gv").join("projects.json");
+        fs::set_permissions(&pf, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(cached_projects().is_none());
+        fs::set_permissions(&pf, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(cached_projects().is_some());
+
+        // a symlinked cache file is ignored
+        let real = d.join("real.json");
+        fs::rename(&pf, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &pf).unwrap();
+        assert!(cached_projects().is_none());
+        fs::remove_file(&pf).unwrap();
+        store_projects(&p);
+
+        // a lax directory of ours is repaired; a symlinked one disables the cache
+        let g = d.join("gv");
+        fs::set_permissions(&g, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(cached_projects().is_some());
+        assert_eq!(fs::metadata(&g).unwrap().mode() & 0o777, 0o700);
+        let moved = d.join("moved");
+        fs::rename(&g, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &g).unwrap();
+        assert!(cached_projects().is_none());
+        store_projects(&p); // no-op, never panics
+        assert!(fs::symlink_metadata(&g).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn w600(p: &Path, b: &[u8]) {
+        fs::write(p, b).unwrap();
+        fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    #[test]
+    fn argv_validation() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(argv_ok(&v(&["/usr/bin/ssh", "-t", "u@h"])));
+        for bad in [
+            v(&["ssh", "u@h"]),
+            v(&["/usr/bin/scp", "x"]),
+            v(&["/usr/bin/ssh"]),
+            v(&["/usr/bin/ssh", "a\nb"]),
+            v(&["/usr/bin/ssh", "a\0b"]),
+        ] {
+            assert!(!argv_ok(&bad), "{bad:?}");
+        }
+        let mut e = vec![];
+        for n in 0..MAX_ARGV + 5 {
+            e = put_argv(e, &format!("k{n}"), Some(v(&["/usr/bin/ssh", "x"])));
+        }
+        assert_eq!(e.len(), MAX_ARGV);
+        assert_eq!(e[0].0, format!("k{}", MAX_ARGV + 4)); // most recent first
+        e = put_argv(e, "k204", None);
+        assert!(e.iter().all(|(k, _)| k != "k204"));
+    }
+}

@@ -1,0 +1,58 @@
+//! Plain data types shared by `backend`, `tui` and `agent`. No I/O lives here.
+use serde::{Deserialize, Serialize};
+
+/// A GCP project as listed by `gcloud projects list`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Project {
+    /// Project id (e.g. `my-app-123`); what gcloud's `--project` takes.
+    pub id: String,
+    /// Display name; falls back to the id when gcloud returns none.
+    pub name: String,
+}
+
+/// A Compute Engine VM instance. Also the JSON shape printed by `gv list`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Instance {
+    /// Instance name.
+    pub name: String,
+    /// Zone name (e.g. `us-central1-a`).
+    pub zone: String,
+    /// GCE status: `RUNNING`, `TERMINATED`, ...
+    pub status: String,
+    /// External NAT ip, if any.
+    pub ip: Option<String>,
+    /// Internal network ip, if any.
+    pub internal_ip: Option<String>,
+    /// Short machine type, e.g. `e2-medium`.
+    pub machine_type: String,
+}
+
+/// What to do with a chosen VM.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// Plain `gcloud compute ssh`.
+    Ssh,
+    /// `gcloud compute ssh --tunnel-through-iap` (Identity-Aware Proxy).
+    SshIap,
+}
+
+/// Friendly failure: short `title` plus actionable `hint`. Travels inside `anyhow::Error`
+/// (downcast with `e.downcast_ref::<GvError>()`); Display is "title: hint" so `{e:#}` stays readable.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GvError {
+    /// What went wrong, one line.
+    pub title: String,
+    /// What to do about it; may be empty.
+    pub hint: String,
+}
+
+impl std::fmt::Display for GvError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.hint.is_empty() {
+            write!(f, "{}", self.title)
+        } else {
+            write!(f, "{}: {}", self.title, self.hint)
+        }
+    }
+}
+impl std::error::Error for GvError {}

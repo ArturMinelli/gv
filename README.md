@@ -1,0 +1,271 @@
+# gv
+
+Find and connect to Google Cloud VMs from the terminal: a fuzzy-search picker for projects and instances, ssh or IAP ssh with a live connecting screen, and a JSON CLI for scripts and agents.
+
+```
+╭──────────────────────────────────────────────────────────────────────────╮
+│ gv  p1   3 VMs · ● 3 running                ⠋ refreshing · cached 3m ago │
+│                                                                          │
+│ › type to filter  (name, zone, ip)                                       │
+│                                                                          │
+│       NAME              ZONE              STATE         IP               │
+│ ▌ ●   api-prod          us-east1-b        running       192.0.2.1        │
+│   ●   db-prod           us-east1-c        running       -                │
+│   ●   web-1             europe-west1-b    running       192.0.2.2        │
+│                                                                          │
+│ ↵ ssh  ^t iap  tab project  ^y copy ip  ^r reload  esc quit              │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
+
+```
+╭──────────────────────────────────────────────────────────────────────────╮
+│                          Connecting to api-prod                          │
+│              us-east1-b  ·  through IAP tunnel  ·  e2-medium             │
+│                                                                          │
+│                    ⠸ Opening IAP tunnel          0.0s                    │
+│                                                                          │
+│                                esc cancel                                │
+╰──────────────────────────────────────────────────────────────────────────╯
+```
+
+(Frames above come from the test renderer with neutral fixture data; run `gv --demo` to see the real thing without gcloud.)
+
+`gv` is a thin layer over the `gcloud` and `ssh` you already have. It makes no network calls of its own.
+
+## Features
+
+- Fuzzy filter over VM name, zone and external IP; project picker with the same filter.
+- Instant start from a local cache, refreshed in the background (stale-while-revalidate).
+- ssh and ssh through Identity-Aware Proxy (IAP), with errors shown inside the TUI and a retry/fallback key.
+- Fast connects: the ssh command is resolved once, then reused (see "How connecting works").
+- Colorblind-safe status glyphs (shape, not just color); honors `NO_COLOR`.
+- Non-interactive JSON CLI: `list`, `projects`, `resolve`, `exec`, `cp`, with stable exit codes.
+- Also usable as a Rust library.
+
+## Requirements
+
+- `gcloud` (Google Cloud CLI), installed and authenticated (`gcloud auth login`).
+- OpenSSH `ssh` (and `scp` for `gv cp`).
+- Linux or another Unix with `/proc` (uses `/proc/self` and unix APIs; CI runs on Linux only).
+- Rust 1.85 or newer to build.
+- Optional: `wl-copy` or `xclip` for `^y` (copy IP).
+
+## Install
+
+From a checkout:
+
+```sh
+git clone https://github.com/ArturMinelli/gv gv
+cd gv
+cargo install --path .
+```
+
+or just build it: `cargo build --release` (binary at `target/release/gv`). It is not published on crates.io.
+
+## Quick start
+
+```sh
+gv --demo          # try the UI with canned data, no gcloud needed
+gv                 # picker for gcloud's current project
+gv project         # start on the project picker
+gv ssh web         # pre-filtered picker; a single match connects at once
+gv ssh --iap web   # same, through IAP
+gv refresh         # refetch projects and VMs into the cache
+```
+
+`gv` and `gv project` need an interactive terminal. `gv ssh <query>` uses the cache for the single-match shortcut; if nothing matches it exits with a usage error (run `gv refresh`).
+
+## Keybindings
+
+Main list:
+
+| Key | Action |
+| --- | --- |
+| type | filter by name, zone, ip (space-separated terms) |
+| `↵` | ssh (IAP if started with `gv ssh --iap`) |
+| `^t` | ssh via IAP |
+| `tab` or `^p` | open the project picker |
+| `^y` | copy the selected VM's external IP (needs `wl-copy` or `xclip`) |
+| `^r` | reload VMs |
+| `↑` `↓` or `^k` `^j` | move selection |
+| `^u` | clear the filter |
+| `backspace` | delete a character |
+| `esc` | dismiss an error banner, otherwise quit |
+| `^c` | quit |
+
+Project picker: type to filter, `↵` select, `↑↓` / `^j` `^k` move, `esc` / `tab` / `^p` back.
+
+Connecting screen: `esc` cancels (and `^c` quits). After a failure: `↵` retries (or, after a failed IAP attempt where plain ssh may work, ssh directly), `^t` tries via IAP when the attempt was plain ssh, `esc` goes back.
+
+Selecting a different project runs `gcloud config set project`, so it changes gcloud's active project.
+
+## Usage
+
+```
+gv                       VM picker for the current project
+gv project               open on the project picker
+gv ssh [--iap] [query]   pre-filtered picker; a single match connects at once
+gv refresh               refetch projects + instances into the cache
+gv --demo                canned data, no gcloud (combine with the commands above)
+gv --help                help; `gv help agent` for the agent commands
+```
+
+### Agent / JSON mode
+
+For scripts and coding agents: no TUI, no tty, no prompts. Results are JSON on stdout; errors are one JSON line on stderr.
+
+```
+gv list [--project P] [--refresh]     JSON array of {name,zone,status,ip,internal_ip,machine_type}
+gv projects [--refresh]               JSON array of {id,name}
+gv resolve <query> [--project P]      the one matching VM as JSON, plus "project"
+gv exec <vm> [--project P] [--timeout SECS] -- <cmd...>
+gv cp <src> <dst> [--project P]       scp -r; either side may be <vm>:<path>
+```
+
+- `--project` defaults to gcloud's current project.
+- Data comes from the cache unless `--refresh` is given or the cache is missing. `exec` and `cp` re-fetch once if the VM is not found or not RUNNING in the cache.
+- `<vm>`/`<query>` use the same fuzzy match as `gv ssh`; an exact name wins.
+- `exec` runs over non-interactive ssh with `BatchMode=yes`; remote stdout/stderr pass through and the exit code is the remote command's. It joins `<cmd...>` with spaces and the remote shell parses it, so pass one quoted string for pipes or redirects.
+- `cp` allows one remote side only; local paths must not start with `-`.
+- VM, zone and project names are validated against `[a-z0-9][a-z0-9._-]*` before gcloud is run.
+
+Example:
+
+```
+$ gv list --project my-project
+[{"name":"web-1","zone":"us-east1-b","status":"RUNNING","ip":"192.0.2.2","internal_ip":"10.0.0.2","machine_type":"e2-medium"}]
+
+$ gv exec web-1 --project my-project --timeout 30 -- 'uptime'
+ 12:00:01 up 3 days, ...
+
+$ gv resolve nope; echo $?
+{"error":"not_found","message":"no VM matches 'nope'"}
+3
+```
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | ok |
+| 1 | generic error (including `--timeout` expiry and no project set) |
+| 2 | usage error |
+| 3 | VM not found |
+| 4 | ambiguous; the error JSON has a `candidates` array |
+| 5 | auth: run `gcloud auth login` (never re-authenticates interactively) |
+| 6 | VM is not RUNNING |
+| other (`exec`) | the remote command's exit code (255 = ssh failure) |
+
+## How connecting works
+
+1. Dry-run: `gcloud compute ssh --dry-run` prints the exact `ssh` command gcloud would run. gcloud's own start-up is slow, so `gv` runs this once (the TUI does it in the background shortly after you highlight a RUNNING VM) and caches the resulting argv.
+2. Probe: `gv` runs that `ssh` quietly (`BatchMode`, `ConnectTimeout=20`, command `true`) with a ControlMaster socket and `ControlPersist=60`. The connecting screen shows its progress; failures are classified into short messages.
+3. Direct ssh: once the master is up, `gv` hands the terminal to the same `ssh` command attached to that socket, so the session opens without another handshake.
+
+If a cached command stops working (new host key, new IP), the entry is dropped and the full flow runs once. If the dry-run output cannot be parsed, `gv` falls back to plain `gcloud compute ssh`. `gv ssh <query>` with a single match skips the TUI and runs `gcloud compute ssh` directly.
+
+## Files and data
+
+| Path | What |
+| --- | --- |
+| `$XDG_CACHE_HOME/gv/` (else `~/.cache/gv/`) | `projects.json`, `instances-<project>.json`, `ssh-argv.json`. Directory `0700`, files `0600`. |
+| `$XDG_RUNTIME_DIR/gv/` (else `/tmp/gv-$USER/`) | ssh ControlMaster sockets. Used only if the directory is private and owned by you; otherwise multiplexing is off. |
+| `~/.gcloud/secret` (optional) | `KEY=VALUE` lines (optionally `export KEY=VALUE`) loaded into the environment of gcloud calls. Only `CLOUDSDK_*` and `GOOGLE_*` keys are used. Ignored, with a warning, unless it is owned by you and mode `600`. Never printed. |
+
+The cache holds VM names, zones, status, machine types, IPs, project ids/names and the resolved `ssh` argv (which can contain a key path and a user@host). No credentials or tokens are stored. An `XDG_CACHE_HOME` not owned by the owner of `$HOME` is ignored.
+
+To clear everything: `rm -rf ~/.cache/gv` (or `$XDG_CACHE_HOME/gv`). Stale ssh masters expire on their own 60 seconds after the last session; they live in the socket directory above.
+
+## Security model
+
+- Everything runs as argv (`Command::args`); no shell strings are built. Remote `exec` text is by design interpreted by the remote shell.
+- Names that reach gcloud are validated (`[a-z0-9][a-z0-9._-]*`); `cp` rejects local paths starting with `-`.
+- No network calls of its own; only `gcloud`, `ssh`, `scp` and optionally `wl-copy`/`xclip` are spawned.
+- Cache files are treated as untrusted input: size-capped, entry-capped, names validated, and a cached ssh command is replayed only if it is an absolute path ending in `ssh` with no NUL/newline.
+- Text from gcloud and ssh is stripped of control characters before it is shown.
+- Agent `exec`/`cp` use `StrictHostKeyChecking=accept-new` (first connect works unattended; a changed host key still fails). Interactive connects use the ssh options gcloud itself generates.
+- Credentials stay with gcloud. `gv` never reads tokens and never logs secrets.
+
+This is a summary, not a guarantee; see [SECURITY.md](SECURITY.md).
+
+## Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `NO_COLOR` | non-empty: plain styling in the TUI and no color in error output |
+| `XDG_CACHE_HOME` | cache location (must be owned like `$HOME`) |
+| `XDG_RUNTIME_DIR` | ssh socket directory (`gv/` inside); falls back to `/tmp/gv-$USER` |
+| `CLOUDSDK_CONFIG`, `CLOUDSDK_ACTIVE_CONFIG_NAME` | read when finding the active project, as gcloud does |
+| `CLOUDSDK_*`, `GOOGLE_*` | inherited by gcloud; also settable via `~/.gcloud/secret` |
+| `LANG`, `LC_*` | scrubbed for spawned gcloud/ssh (`LANG=C.UTF-8`) so VMs do not print locale warnings |
+
+## Troubleshooting
+
+- IAP 4033 / "IAP isn't authorized for this VM": you need `roles/iap.tunnelResourceAccessor` on the project. If the VM has a public IP, press `↵` on the failure screen to ssh directly.
+- IAP 4003 / "couldn't reach the VM": allow firewall ingress from `35.235.240.0/20` on tcp:22 and make sure the VM is running.
+- "Host key changed": run `ssh-keygen -R <ip> -f ~/.ssh/google_compute_known_hosts` (or delete that line), then retry.
+- "Sign-in needed": run `gcloud auth login`. The TUI path offers to do it on a terminal; the agent CLI exits 5 instead.
+- "SSH key was rejected": your key is not on the VM (OS Login or metadata); check `roles/compute.osLogin`.
+- A VM is missing or stale: `^r` in the TUI, or `gv refresh`.
+- "No external IP" on `^y`: the VM has none; use IAP.
+
+## Library use
+
+The crate also builds as a library (`gv`); see `cargo doc --open`. It needs an authenticated `gcloud`:
+
+```rust
+use gv::backend;
+
+if let Some(project) = backend::current_project() {
+    for vm in backend::fetch_instances(&project)? {
+        println!("{} {} {}", vm.name, vm.zone, vm.status);
+    }
+}
+# anyhow::Ok(())
+```
+
+The API is not yet stable.
+
+## Project layout
+
+```
+src/
+  main.rs            thin binary: calls gv::cli::main
+  lib.rs             crate docs, module list
+  cli.rs             argument parsing, dispatch, `gv ssh` / `gv refresh`
+  agent.rs           JSON CLI: list, projects, resolve, exec, cp
+  model.rs           plain data types (Project, Instance, Action, GvError)
+  backend/
+    gcloud.rs        gcloud calls, active project, secret env, hardened Command
+    cache.rs         on-disk cache (projects, instances, ssh argv)
+    errors.rs        raw gcloud/ssh stderr to friendly title + hint
+    actions.rs       interactive gcloud ssh with stderr summarizing
+  tui/
+    app.rs           pure App state: key -> Cmd, Msg -> state
+    event_loop.rs    owns the terminal, runs Cmds, drains Msgs
+    refresh.rs       background fetch workers
+    fuzzy.rs         filter scoring and match positions
+    theme.rs         palette, glyphs, NO_COLOR
+    demo.rs          canned data for --demo
+    ui/              rendering: list, picker, connecting, hints, status, text helpers
+    connect/         preflight (dry-run, probe), argv rewriting, failure classification, ssh handoff
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md). Changes: [CHANGELOG.md](CHANGELOG.md).
+
+## Disclaimer
+
+Unofficial project, not affiliated with or endorsed by Google. Google Cloud and gcloud are trademarks of Google LLC.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option. Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.

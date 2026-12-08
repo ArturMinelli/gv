@@ -1,0 +1,59 @@
+//! Background data fetching: stale-while-revalidate refresh of VMs and projects on worker threads.
+//!
+//! Results travel back to the event loop as `Msg::Vms` / `Msg::Projects`; this module never draws.
+use super::app::{App, Msg};
+use super::demo::{demo_projects, demo_vms};
+use crate::backend;
+use crate::model::{Instance, Project};
+use anyhow::Result;
+use std::sync::mpsc::Sender;
+use std::time::Duration;
+
+pub(super) fn fetch_vms(demo: bool, p: &str) -> Result<Vec<Instance>> {
+    if demo {
+        std::thread::sleep(Duration::from_millis(1500));
+        return Ok(demo_vms());
+    }
+    backend::fetch_instances(p)
+}
+
+pub(super) fn fetch_projects(demo: bool) -> Result<Vec<Project>> {
+    if demo {
+        std::thread::sleep(Duration::from_millis(800));
+        return Ok(demo_projects());
+    }
+    backend::fetch_projects()
+}
+
+/// Spawn background refresh (stale-while-revalidate); results land in `tx`.
+pub(super) fn refresh(app: &mut App, tx: &Sender<Msg>, demo: bool, projects: bool, set: bool) {
+    if let Some(p) = app.project.clone() {
+        let tx = tx.clone();
+        app.busy += 1;
+
+        std::thread::spawn(move || {
+            // switch case: set_project runs here so the UI never blocks on gcloud
+            let r = match (set && !demo).then(|| backend::set_project(&p)) {
+                Some(Err(e)) => Err(format!("{e:#}")),
+                _ => fetch_vms(demo, &p).map_err(|e| format!("{e:#}")),
+            };
+            if let (Ok(v), false) = (&r, demo) {
+                backend::store_instances(&p, v);
+            }
+            let _ = tx.send(Msg::Vms(p, r));
+        });
+    }
+
+    if projects {
+        let tx = tx.clone();
+        app.busy += 1;
+
+        std::thread::spawn(move || {
+            let r = fetch_projects(demo).map_err(|e| format!("{e:#}"));
+            if let (Ok(p), false) = (&r, demo) {
+                backend::store_projects(p);
+            }
+            let _ = tx.send(Msg::Projects(r));
+        });
+    }
+}

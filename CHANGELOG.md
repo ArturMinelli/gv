@@ -1,0 +1,26 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [Unreleased]
+
+### Added
+- Dual license: `MIT OR Apache-2.0`.
+- Fuzzy-search TUI for GCP VMs: project picker, VM list with colorblind-safe status glyphs and a state column, copy IP (`^y`).
+- ssh and ssh through IAP (`^t`, `gv ssh --iap`); `gv ssh <query>` connects at once on a single match.
+- Animated connecting screen with background preflight (dry-run, ssh probe via ControlMaster), honest stage labels, and in-TUI failure screens with retry and IAP fallback.
+- Fast direct-ssh connect: resolved ssh argv is cached and reused.
+- Non-interactive JSON CLI for scripts and agents: `gv list|projects|resolve|exec|cp` with documented exit codes.
+- Non-blocking project switch and per-resource loading states; cache-first start with background refresh.
+- Friendly error handling across ssh, gcloud, cache and the TUI; failure output with icon and color on a tty, honoring `NO_COLOR`.
+- Library crate (`gv`) with a thin binary.
+
+### Changed
+
+- Consistent look across list, picker and connecting views.
+- Local locale is no longer forwarded over ssh (no more remote `setlocale` warnings).
+- Removed the Nautilus and Cursor actions.
+
+### Security
+
+- Hardening from an internal audit: argv-only process execution, input validation, untrusted-cache handling, private cache and socket directories, control-character stripping of remote text, and `~/.gcloud/secret` honored only when owned by you and mode 600.

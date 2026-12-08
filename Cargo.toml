@@ -1,0 +1,28 @@
+[package]
+name = "gv"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Terminal picker and JSON CLI for finding and connecting to Google Cloud VMs"
+readme = "README.md"
+keywords = ["gcp", "gcloud", "ssh", "tui", "vm"]
+categories = ["command-line-utilities"]
+exclude = ["target/", ".gitignore"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/ArturMinelli/gv"
+
+[lib]
+name = "gv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gv"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+crossterm = "0.29.0"
+ratatui = "0.30.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+unicode-width = "0.2"

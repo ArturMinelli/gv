@@ -1,0 +1,12 @@
+/target
+*.log
+.env
+*.pem
+*.key
+*.ovpn
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+.DS_Store

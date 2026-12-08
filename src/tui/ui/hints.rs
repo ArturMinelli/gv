@@ -1,0 +1,81 @@
+//! The key-hint line (`key label  key label ...`) and the list view's footer built from it.
+//!
+//! Hints are given in priority order: on narrow terminals the tail is dropped, never clipped mid-word.
+use super::text::w;
+use crate::tui::theme::*;
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+/// Key hints: key in accent, label dim, 2-space separator. Trailing hints that would not fit in `max` columns are dropped.
+pub(super) fn hints(keys: &[(&str, &str)], max: usize) -> Line<'static> {
+    let (mut sp, mut used) = (vec![], 0);
+    for (i, (k, l)) in keys.iter().enumerate() {
+        let add = w(k) + 1 + w(l) + if i > 0 { 2 } else { 0 };
+        if used + add > max {
+            break;
+        }
+        if i > 0 {
+            sp.push(Span::raw("  "));
+        }
+        sp.push(Span::styled(k.to_string(), hit()));
+        sp.push(Span::styled(format!(" {l}"), fg(DIM)));
+        used += add;
+    }
+    Line::from(sp)
+}
+
+/// Bottom row of the main and picker views.
+pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
+    // priority order: the tail is what gets dropped on narrow terminals
+    let keys: &[(&str, &str)] = if picker {
+        &[("↵", "select"), ("↑↓", "move"), ("esc", "back")]
+    } else {
+        &[
+            ("↵", if iap { "ssh (iap)" } else { "ssh" }),
+            ("^t", "iap"),
+            ("tab", "project"),
+            ("^y", "copy ip"),
+            ("^r", "reload"),
+            ("esc", "quit"),
+        ]
+    };
+
+    f.render_widget(Paragraph::new(hints(keys, r.width as usize)), r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app::tests::app;
+    use crate::tui::ui::render;
+
+    #[test]
+    fn hints_priority_and_fit() {
+        let keys = [
+            ("↵", "ssh"),
+            ("^t", "iap"),
+            ("tab", "project"),
+            ("^y", "copy ip"),
+            ("^r", "reload"),
+            ("esc", "quit"),
+        ];
+        let text = |l: Line| {
+            l.spans
+                .iter()
+                .map(|s| s.content.to_string())
+                .collect::<String>()
+        };
+        assert!(text(hints(&keys, 100)).ends_with("esc quit"));
+        let t = text(hints(&keys, 53));
+        assert!(
+            t.starts_with("↵ ssh  ^t iap") && t.ends_with("^r reload") && w(&t) <= 53,
+            "{t}"
+        );
+        assert_eq!(text(hints(&keys, 5)), "↵ ssh");
+        // never clips mid-word at 57 cols
+        let s = render(&app(), 57, 16);
+        assert!(s.contains("^r reload") && !s.contains("esc qu"), "{s}");
+    }
+}
