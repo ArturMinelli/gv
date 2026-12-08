@@ -159,6 +159,18 @@ Exit codes:
 | 6 | VM is not RUNNING |
 | other (`exec`) | the remote command's exit code (255 = ssh failure) |
 
+### Use with coding agents
+
+The repo ships a skill for Claude Code-style agents at `skills/gv/SKILL.md`. Install it for your user:
+
+```sh
+mkdir -p ~/.claude/skills && cp -r skills/gv ~/.claude/skills/
+# or symlink to follow updates after git pull:
+ln -s "$PWD/skills/gv" ~/.claude/skills/gv
+```
+
+It can also go in a project's `.claude/skills/`.
+
 ## How connecting works
 
 1. Dry-run: `gcloud compute ssh --dry-run` prints the exact `ssh` command gcloud would run. gcloud's own start-up is slow, so `gv` runs this once (the TUI does it in the background shortly after you highlight a RUNNING VM) and caches the resulting argv.
@@ -252,6 +264,8 @@ src/
     demo.rs          canned data for --demo
     ui/              rendering: list, picker, connecting, hints, status, text helpers
     connect/         preflight (dry-run, probe), argv rewriting, failure classification, ssh handoff
+skills/
+  gv/SKILL.md        agent skill for Claude Code-style agents
 ```
 
 ## Contributing
