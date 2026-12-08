@@ -49,12 +49,18 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 - `gcloud` (Google Cloud CLI), installed and authenticated (`gcloud auth login`).
 - OpenSSH `ssh` (and `scp` for `gv cp`).
 - Linux or another Unix (uses unix APIs via `rustix`; CI runs on Linux only).
-- Rust 1.88 or newer to build.
+- Rust 1.88 or newer, only if building from source.
 - Optional: `wl-copy` or `xclip` for `^y` (copy IP).
 
 ## Install
 
-From a checkout:
+Prebuilt binaries (Linux and macOS, no Rust needed):
+
+```sh
+curl -LsSf https://github.com/ArturMinelli/gv/releases/latest/download/gv-installer.sh | sh
+```
+
+Or from a checkout:
 
 ```sh
 git clone https://github.com/ArturMinelli/gv gv
