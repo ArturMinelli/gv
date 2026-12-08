@@ -10,12 +10,8 @@ use crate::{
     tui,
 };
 use anyhow::Result;
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::io::IsTerminal;
-
-/// `gv <version>`, as printed by `gv --version`.
-pub fn version() -> String {
-    format!("gv {}", env!("CARGO_PKG_VERSION"))
-}
 
 /// Help text for the interactive commands (`gv --help` appends [`agent::HELP`]).
 pub const HELP: &str = "gv - pick a GCP VM and connect
@@ -89,8 +85,36 @@ pub fn main() -> ! {
     std::process::exit(code);
 }
 
+/// Parsed interactive CLI (agent commands bypass clap, see [`run`]).
+#[derive(Parser)]
+#[command(name = "gv", version, disable_help_subcommand = true)]
+struct Cli {
+    /// Accepted anywhere: fake data, nothing is run.
+    #[arg(long, global = true, hide = true)]
+    demo: bool,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// open on the project picker
+    Project,
+    /// refetch projects + instances into the cache
+    Refresh,
+    /// pre-filtered picker; a single match connects at once
+    Ssh {
+        /// tunnel through Identity-Aware Proxy
+        #[arg(long)]
+        iap: bool,
+        query: Vec<String>,
+    },
+    /// same as --help
+    Help,
+}
+
 /// Dispatch `args` (without argv[0]). Returns the exit code; usage errors are `Err` with a `usage: ` prefix.
-fn run(mut args: Vec<String>) -> Result<i32> {
+fn run(args: Vec<String>) -> Result<i32> {
     if args.first().is_some_and(|a| agent::is_agent(a)) {
         return Ok(agent::run(&args));
     }
@@ -98,8 +122,13 @@ fn run(mut args: Vec<String>) -> Result<i32> {
         println!("{}", agent::HELP);
         return Ok(0);
     }
-    let demo = args.iter().any(|a| a == "--demo");
-    args.retain(|a| a != "--demo");
+    let help = format!("{HELP}\n\n{}", agent::HELP);
+    let cmd = Cli::command().override_help(help.clone());
+    let cli = match cmd.try_get_matches_from(std::iter::once("gv".to_string()).chain(args)) {
+        Ok(m) => Cli::from_arg_matches(&m).map_err(|e| e.exit())?,
+        Err(e) => e.exit(),
+    };
+    let demo = cli.demo;
 
     let mut opts = tui::Opts {
         picker: false,
@@ -108,27 +137,18 @@ fn run(mut args: Vec<String>) -> Result<i32> {
         iap: false,
     };
 
-    match args.first().map(String::as_str) {
+    match cli.cmd {
         None => {}
-        Some("-V" | "--version") => {
-            println!("{}", version());
+        Some(Cmd::Help) => {
+            println!("{help}");
             return Ok(0);
         }
-        Some("-h" | "--help" | "help") => {
-            println!("{HELP}\n\n{}", agent::HELP);
-            return Ok(0);
-        }
-        Some("refresh") => return refresh().map(|_| 0),
-        Some("project") => opts.picker = true,
-        Some("ssh") => {
-            let iap = args.iter().any(|a| a == "--iap");
-            args.retain(|a| a != "--iap");
+        Some(Cmd::Refresh) => return refresh().map(|_| 0),
+        Some(Cmd::Project) => opts.picker = true,
+        Some(Cmd::Ssh { iap, query }) => {
             let act = if iap { Action::SshIap } else { Action::Ssh };
             opts.iap = iap;
-            if let Some(f) = args[1..].iter().find(|a| a.starts_with('-')) {
-                anyhow::bail!("usage: unknown option '{f}' for ssh (try gv --help)");
-            }
-            opts.query = args[1..].join(" ");
+            opts.query = query.join(" ");
 
             // one match: skip the TUI
             let cached = backend::current_project()
@@ -144,7 +164,6 @@ fn run(mut args: Vec<String>) -> Result<i32> {
                 }
             }
         }
-        Some(a) => anyhow::bail!("usage: unknown command '{a}' (try gv --help)"),
     }
 
     if !demo && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
@@ -174,22 +193,12 @@ fn connect(a: Action, project: &str, i: &model::Instance, demo: bool) -> Result<
 mod tests {
     use super::*;
 
-    fn usage_err(a: &[&str]) -> String {
-        format!(
-            "{:#}",
-            run(a.iter().map(|s| s.to_string()).collect()).unwrap_err()
-        )
-    }
-
-    #[test]
-    fn usage_errors() {
-        assert!(usage_err(&["bogus"]).starts_with("usage: unknown command 'bogus'"));
-        assert!(usage_err(&["ssh", "--nope"]).starts_with("usage: unknown option '--nope'"));
-    }
-
     #[test]
     fn version_matches_package() {
-        assert_eq!(version(), format!("gv {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            Cli::command().render_version().trim(),
+            format!("gv {}", env!("CARGO_PKG_VERSION"))
+        );
         assert!(HELP.contains("--version"));
     }
 
