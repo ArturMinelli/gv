@@ -12,7 +12,7 @@ env:
 
 jobs:
   check:
-    # gv is Unix-only and uses /proc, so Linux only
+    # gv is Unix-only, so CI runs on Linux only
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

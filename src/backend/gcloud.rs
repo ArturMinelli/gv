@@ -50,14 +50,14 @@ pub fn current_project() -> Option<String> {
     parse_config_project(
         &std::fs::read_to_string(dir.join(format!("configurations/config_{name}"))).ok()?,
     )
-    .filter(|p| project_ok(p))
+    .filter(|p| name_ok(p))
 }
 
-/// Project ids that are safe to pass as gcloud argv: `[a-z0-9][a-z0-9._-]*`, at most 128 bytes.
-pub fn project_ok(p: &str) -> bool {
-    p.len() <= 128
-        && p.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && p.chars()
+/// Names safe to pass as gcloud argv (project ids, VM names, zones): `[a-z0-9][a-z0-9._-]*`, at most 128 bytes.
+pub fn name_ok(s: &str) -> bool {
+    s.len() <= 128
+        && s.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && s.chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
 }
 
@@ -161,32 +161,28 @@ fn spawn_err(e: std::io::Error) -> anyhow::Error {
     }
 }
 
+/// Drain a child pipe on a thread so a chatty gcloud can't deadlock on a full pipe.
+fn drain(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let mut r = pipe.take(MAX_OUT);
+        let _ = r.read_to_end(&mut b);
+        let _ = std::io::copy(&mut r.into_inner(), &mut std::io::sink()); // keep draining so the child never blocks
+        b
+    })
+}
+
 /// Run a non-interactive gcloud: never prompts, killed after `timeout`. Returns (success, stdout, stderr).
 fn run_capture(args: &[&str], timeout: Duration) -> Result<(bool, String, String)> {
-    let mut c = Command::new("gcloud");
-    c.args(args)
-        .envs(secret_env())
-        .env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
-        .stdin(Stdio::null())
+    let mut c = command(args);
+    c.env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = c.spawn().map_err(spawn_err)?;
-    // Drain pipes on threads so a chatty gcloud can't deadlock on a full pipe.
-    let (so, se) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
-    let ho = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let mut r = so.take(MAX_OUT);
-        let _ = r.read_to_end(&mut b);
-        let _ = std::io::copy(&mut r.into_inner(), &mut std::io::sink()); // keep draining so the child never blocks
-        b
-    });
-    let he = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let mut r = se.take(MAX_OUT);
-        let _ = r.read_to_end(&mut b);
-        let _ = std::io::copy(&mut r.into_inner(), &mut std::io::sink()); // keep draining so the child never blocks
-        b
-    });
+    let (ho, he) = (
+        drain(child.stdout.take().unwrap()),
+        drain(child.stderr.take().unwrap()),
+    );
     let start = Instant::now();
     let status = loop {
         if let Some(s) = child.try_wait()? {
@@ -229,7 +225,8 @@ pub fn ensure_auth() -> Result<()> {
         return Ok(());
     }
     // on a real terminal, let the user log in right here instead of failing
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && crate::tui::is_auth(&err) {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && crate::backend::errors::is_auth(&err)
+    {
         eprintln!("gv: gcloud login expired; opening login...");
         if command(&["auth", "login"])
             .status()
@@ -308,8 +305,6 @@ struct Nic {
 struct RawInstance {
     name: String,
     #[serde(default)]
-    id: String,
-    #[serde(default)]
     zone: String,
     #[serde(default)]
     status: String,
@@ -323,14 +318,13 @@ fn base(s: &str) -> String {
     s.rsplit('/').next().unwrap_or(s).to_string()
 }
 
-/// Instances plus their numeric ids (needed for HostKeyAlias).
-pub fn parse_instances_with_id(json: &str) -> Result<Vec<(Instance, String)>> {
+pub fn parse_instances(json: &str) -> Result<Vec<Instance>> {
     let raw: Vec<RawInstance> = parse_list(json)?;
     Ok(raw
         .into_iter()
         .map(|r| {
             let nic = r.nics.first();
-            let inst = Instance {
+            Instance {
                 name: r.name,
                 zone: base(&r.zone),
                 status: r.status,
@@ -339,21 +333,9 @@ pub fn parse_instances_with_id(json: &str) -> Result<Vec<(Instance, String)>> {
                     .and_then(|a| a.nat_ip.clone()),
                 internal_ip: nic.and_then(|n| n.network_ip.clone()),
                 machine_type: base(&r.machine_type),
-            };
-            (inst, r.id)
+            }
         })
         .collect())
-}
-
-pub fn fetch_instances_with_id(project: &str) -> Result<Vec<(Instance, String)>> {
-    parse_instances_with_id(&run(&[
-        "compute",
-        "instances",
-        "list",
-        "--project",
-        project,
-        "--format=json",
-    ])?)
 }
 
 /// List `project`'s VMs via `gcloud compute instances list` (spawns gcloud, up to 60s).
@@ -361,10 +343,14 @@ pub fn fetch_instances_with_id(project: &str) -> Result<Vec<(Instance, String)>>
 /// # Errors
 /// A [`GvError`] with a friendly title/hint on gcloud failure or unparseable output.
 pub fn fetch_instances(project: &str) -> Result<Vec<Instance>> {
-    Ok(fetch_instances_with_id(project)?
-        .into_iter()
-        .map(|x| x.0)
-        .collect())
+    parse_instances(&run(&[
+        "compute",
+        "instances",
+        "list",
+        "--project",
+        project,
+        "--format=json",
+    ])?)
 }
 
 #[cfg(test)]
@@ -385,9 +371,9 @@ mod tests {
           "machineType":"https://x/machineTypes/e2-medium",
           "networkInterfaces":[{"networkIP":"10.0.0.2","accessConfigs":[{"natIP":"203.0.113.4"}]}]},
           {"name":"b","zone":"z/eu-1","status":"TERMINATED","machineType":"m/n1","networkInterfaces":[{"networkIP":"10.0.0.3"}]}]"#;
-        let v = parse_instances_with_id(j).unwrap();
+        let v = parse_instances(j).unwrap();
         assert_eq!(
-            v[0].0,
+            v[0],
             Instance {
                 name: "web".into(),
                 zone: "us-central1-a".into(),
@@ -397,16 +383,15 @@ mod tests {
                 machine_type: "e2-medium".into()
             }
         );
-        assert_eq!(v[0].1, "123");
-        assert_eq!(v[1].0.ip, None);
+        assert_eq!(v[1].ip, None);
         assert!(
-            parse_instances_with_id("nope")
+            parse_instances("nope")
                 .unwrap_err()
                 .downcast_ref::<GvError>()
                 .is_some()
         );
-        assert!(parse_instances_with_id("  ").unwrap().is_empty());
-        assert!(parse_instances_with_id("[]").unwrap().is_empty());
+        assert!(parse_instances("  ").unwrap().is_empty());
+        assert!(parse_instances("[]").unwrap().is_empty());
     }
 
     #[test]
@@ -441,10 +426,28 @@ mod tests {
     }
 
     #[test]
-    fn project_ids_are_validated() {
-        assert!(project_ok("my-proj.1"));
-        for bad in ["", "-x", "--project=x", "A", "a b", "a\u{202e}"] {
-            assert!(!project_ok(bad), "{bad}");
+    fn names_are_validated() {
+        for ok in ["my-proj.1", "web-1.a_b", "0x", "0a"] {
+            assert!(name_ok(ok), "{ok}");
         }
+        for bad in [
+            "",
+            "-x",
+            ".x",
+            "_x",
+            "--project=x",
+            "A",
+            "a b",
+            "a/b",
+            "a:b",
+            "a;b",
+            "a\n",
+            "a\u{e9}",
+            "a\u{202e}",
+        ] {
+            assert!(!name_ok(bad), "{bad:?}");
+        }
+        assert!(name_ok(&"a".repeat(128)));
+        assert!(!name_ok(&"a".repeat(129)));
     }
 }

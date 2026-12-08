@@ -14,9 +14,10 @@
 //! 2. [`backend`]: everything that touches the outside world: `gcloud` calls, the on-disk
 //!    cache, running ssh actions, and turning raw `gcloud` stderr into friendly errors
 //!    ([`backend::errors`]).
-//! 3. [`tui`] (pure `App` state, rendering, and the connect flow) and [`agent`] (the JSON
+//! 3. [`search`]: the pure VM filter (fuzzy match and ranking) used by [`tui`] and [`agent`].
+//! 4. [`tui`] (pure `App` state, rendering, and the connect flow) and [`agent`] (the JSON
 //!    CLI) both build on `backend` and `model`.
-//! 4. [`cli`]: argument parsing and dispatch; the `gv` binary just calls [`cli::main`].
+//! 5. [`cli`]: argument parsing and dispatch; the `gv` binary just calls [`cli::main`].
 //!
 //! # Example
 //!
@@ -39,4 +40,5 @@ pub mod agent;
 pub mod backend;
 pub mod cli;
 pub mod model;
+pub mod search;
 pub mod tui;

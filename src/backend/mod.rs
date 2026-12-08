@@ -17,11 +17,13 @@ mod cache;
 pub mod errors;
 pub(crate) mod fsutil;
 mod gcloud;
+mod proc;
 mod sshargv;
 
 pub use sshargv::{argv_ok, split_shell};
 // actions
 pub use actions::run_action;
+pub use proc::kill_group;
 // cache
 pub use cache::{
     cached_argv, cached_instances, cached_projects, drop_argv, store_argv, store_instances,
@@ -30,5 +32,5 @@ pub use cache::{
 // gcloud calls
 pub use gcloud::{
     command as gcloud_command, current_project, ensure_auth, fetch_instances, fetch_projects,
-    scrub_locale, secret_file_warning, set_project,
+    name_ok, scrub_locale, secret_file_warning, set_project,
 };

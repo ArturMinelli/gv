@@ -48,7 +48,7 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 
 - `gcloud` (Google Cloud CLI), installed and authenticated (`gcloud auth login`).
 - OpenSSH `ssh` (and `scp` for `gv cp`).
-- Linux or another Unix with `/proc` (uses `/proc/self` and unix APIs; CI runs on Linux only).
+- Linux or another Unix (uses unix APIs via `rustix`; CI runs on Linux only).
 - Rust 1.85 or newer to build.
 - Optional: `wl-copy` or `xclip` for `^y` (copy IP).
 

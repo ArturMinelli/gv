@@ -1,6 +1,6 @@
 //! UI state and transitions. Pure: no backend calls, no threads.
-use super::fuzzy;
 use crate::model::{Action, Instance, Project};
+use crate::search;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -22,7 +22,7 @@ impl List {
         let mut v: Vec<(i32, Hit)> = rows
             .iter()
             .enumerate()
-            .filter_map(|(i, r)| fuzzy::filter(&self.q, r).map(|(s, m)| (s, Hit { i, m })))
+            .filter_map(|(i, r)| search::filter(&self.q, r).map(|(s, m)| (s, Hit { i, m })))
             .collect();
 
         v.sort_by_key(|(s, _)| -s);
@@ -73,13 +73,6 @@ impl List {
     }
 }
 
-pub fn vm_rows(vms: &[Instance]) -> Vec<Vec<String>> {
-    let ip = |i: &Instance| i.ip.clone().unwrap_or_default();
-    vms.iter()
-        .map(|i| vec![i.name.clone(), i.zone.clone(), ip(i)])
-        .collect()
-}
-
 /// Calm user-facing error: what happened + what to do. Never raw stderr.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Banner {
@@ -102,7 +95,7 @@ impl Banner {
     pub fn from_raw(raw: &str, cached: bool) -> Banner {
         let l = raw.to_lowercase();
         let has = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
-        if super::is_auth(raw) {
+        if crate::backend::errors::is_auth(raw) {
             Banner::new("Sign-in needed", "run `gcloud auth login`, then ^r")
         } else if has(&[
             "network",
@@ -251,7 +244,7 @@ impl App {
     }
 
     fn refilter(&mut self) {
-        self.list.refilter(&vm_rows(&self.vms));
+        self.list.refilter(&search::rows(&self.vms));
     }
 
     pub fn set_vms(&mut self, v: Vec<Instance>, age: Duration, fresh: bool) {

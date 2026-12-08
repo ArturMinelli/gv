@@ -4,7 +4,7 @@
 //! Never prompts; auth failures exit 5. User-supplied vm and project names are validated
 //! (`[a-z0-9][a-z0-9._-]*`) and `cp` paths starting with `-` are rejected before gcloud runs.
 //! Side effects: reads/writes the cache, spawns gcloud (ssh/scp for `exec`/`cp`).
-use crate::{backend, model::Instance, tui};
+use crate::{backend, model::Instance, search};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{
@@ -32,9 +32,9 @@ exit codes: 0 ok | 1 generic (incl. timeout) | 2 usage | 3 not found | 4 ambiguo
             5 auth (run `gcloud auth login`; never reauths interactively) | 6 VM not running
             exec: remote exit codes are passed through unchanged, so they can equal gv's own 1-6";
 
-/// Agent-CLI failure: becomes one JSON line on stderr ([`Err::json`]) and process exit `code`.
+/// Agent-CLI failure: becomes one JSON line on stderr ([`AgentError::json`]) and process exit `code`.
 #[derive(Debug)]
-pub struct Err {
+pub struct AgentError {
     /// Process exit code (1 generic, 2 usage, 3 not found, 4 ambiguous, 5 auth, 6 not running).
     pub code: i32,
     kind: &'static str,
@@ -42,8 +42,8 @@ pub struct Err {
     cands: Option<Vec<Instance>>,
 }
 
-fn err(code: i32, kind: &'static str, msg: impl Into<String>) -> Err {
-    Err {
+fn err(code: i32, kind: &'static str, msg: impl Into<String>) -> AgentError {
+    AgentError {
         code,
         kind,
         msg: msg.into(),
@@ -51,7 +51,7 @@ fn err(code: i32, kind: &'static str, msg: impl Into<String>) -> Err {
     }
 }
 
-impl Err {
+impl AgentError {
     /// `{"error":KIND,"message":...}`, plus `"candidates"` when ambiguous.
     pub fn json(&self) -> Value {
         let mut v = json!({"error": self.kind, "message": self.msg});
@@ -63,9 +63,9 @@ impl Err {
 }
 
 /// Classify an anyhow error from backend code.
-fn lift(e: anyhow::Error) -> Err {
+fn lift(e: anyhow::Error) -> AgentError {
     let s = format!("{e:#}");
-    if tui::is_auth(&s) {
+    if backend::errors::is_auth(&s) {
         err(
             5,
             "auth",
@@ -81,7 +81,7 @@ fn one_line(s: &str) -> String {
     format!("{}: {}", f.title, f.hint)
 }
 
-fn auth() -> Result<(), Err> {
+fn auth() -> Result<(), AgentError> {
     backend::ensure_auth().map_err(|_| {
         err(
             5,
@@ -144,8 +144,8 @@ pub fn is_agent(c: &str) -> bool {
 /// [`is_agent`]).
 ///
 /// # Errors
-/// An [`Err`] with code 2 on unknown flags, missing values or wrong positional count.
-pub fn parse(args: &[String]) -> Result<Cmd, Err> {
+/// An [`AgentError`] with code 2 on unknown flags, missing values or wrong positional count.
+pub fn parse(args: &[String]) -> Result<Cmd, AgentError> {
     let usage = |m: String| err(2, "usage", m);
     let name = args[0].as_str();
     let (head, cmd) = match args.iter().position(|a| a == "--") {
@@ -241,23 +241,23 @@ pub fn parse(args: &[String]) -> Result<Cmd, Err> {
 }
 
 /// Pick the single VM for `q`: an exact name wins, else fuzzy matches must be unique.
-pub fn pick(vms: &[Instance], q: &str) -> Result<Instance, Err> {
+pub fn pick(vms: &[Instance], q: &str) -> Result<Instance, AgentError> {
     let exact: Vec<_> = vms.iter().filter(|v| v.name == q).collect();
     if let [one] = exact.as_slice() {
         return Ok((*one).clone());
     }
-    let mut m = tui::quick_matches(vms, q);
+    let mut m = search::matches(vms, q);
     match m.len() {
         0 => Err(err(3, "not_found", format!("no VM matches '{q}'"))),
         1 => Ok(m.remove(0)),
-        n => Err(Err {
+        n => Err(AgentError {
             cands: Some(m),
             ..err(4, "ambiguous", format!("{n} VMs match '{q}'"))
         }),
     }
 }
 
-fn project_of(p: Option<String>) -> Result<String, Err> {
+fn project_of(p: Option<String>) -> Result<String, AgentError> {
     let p = p.or_else(backend::current_project).ok_or_else(|| {
         err(
             1,
@@ -269,13 +269,13 @@ fn project_of(p: Option<String>) -> Result<String, Err> {
     Ok(p)
 }
 
-fn fetch(project: &str) -> Result<Vec<Instance>, Err> {
+fn fetch(project: &str) -> Result<Vec<Instance>, AgentError> {
     let vms = backend::fetch_instances(project).map_err(lift)?;
     backend::store_instances(project, &vms);
     Ok(vms)
 }
 
-fn vms(project: &str, refresh: bool) -> Result<Vec<Instance>, Err> {
+fn vms(project: &str, refresh: bool) -> Result<Vec<Instance>, AgentError> {
     match backend::cached_instances(project) {
         Some((v, _)) if !refresh => Ok(v),
         _ => fetch(project),
@@ -283,7 +283,7 @@ fn vms(project: &str, refresh: bool) -> Result<Vec<Instance>, Err> {
 }
 
 /// Resolve from cache; if the hit is missing or (when `need_running`) not RUNNING (miss or stale status), refetch once.
-fn resolve_vm(project: &str, q: &str, need_running: bool) -> Result<Instance, Err> {
+fn resolve_vm(project: &str, q: &str, need_running: bool) -> Result<Instance, AgentError> {
     let hit = backend::cached_instances(project).and_then(|(v, _)| pick(&v, q).ok());
     match hit {
         Some(i) if !need_running || i.status == "RUNNING" => Ok(i),
@@ -291,7 +291,7 @@ fn resolve_vm(project: &str, q: &str, need_running: bool) -> Result<Instance, Er
     }
 }
 
-fn running(i: &Instance) -> Result<(), Err> {
+fn running(i: &Instance) -> Result<(), AgentError> {
     (i.status == "RUNNING").then_some(()).ok_or_else(|| {
         err(
             6,
@@ -307,16 +307,8 @@ const SSH_FLAGS: [&str; 2] = ["--quiet", "--verbosity=error"];
 // with `gcloud compute ssh --dry-run`). Kept as a harmless hint; it never weakens `yes`.
 const HOST_KEY: &str = "-oStrictHostKeyChecking=accept-new";
 
-/// gcloud gets these as argv: accept only `[a-z0-9][a-z0-9._-]*`.
-fn valid_name(s: &str) -> bool {
-    let mut cs = s.chars();
-    cs.next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && cs.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
-}
-
-fn check_name(s: &str, what: &str) -> Result<(), Err> {
-    valid_name(s)
+fn check_name(s: &str, what: &str) -> Result<(), AgentError> {
+    backend::name_ok(s)
         .then_some(())
         .ok_or_else(|| err(2, "usage", format!("invalid {what} '{s}'")))
 }
@@ -326,9 +318,8 @@ fn exec(
     project: Option<String>,
     timeout: Option<u64>,
     cmd: &[String],
-) -> Result<i32, Err> {
+) -> Result<i32, AgentError> {
     let p = project_of(project)?;
-    check_name(&p, "project")?;
     auth()?;
     let i = resolve_vm(&p, vm, true)?;
     check_name(&i.name, "VM name")?;
@@ -354,7 +345,7 @@ fn exec(
     run_child(c, timeout)
 }
 
-fn run_child(mut c: Command, timeout: Option<u64>) -> Result<i32, Err> {
+fn run_child(mut c: Command, timeout: Option<u64>) -> Result<i32, AgentError> {
     // own process group so the kill below also reaps gcloud's ssh/scp helpers
     let mut ch = c
         .stdin(Stdio::null())
@@ -367,9 +358,7 @@ fn run_child(mut c: Command, timeout: Option<u64>) -> Result<i32, Err> {
             return Ok(st.code().unwrap_or(255));
         }
         if end.is_some_and(|e| Instant::now() > e) {
-            let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", ch.id())])
-                .status();
+            backend::kill_group(ch.id());
             let _ = ch.kill();
             let _ = ch.wait();
             return Err(err(
@@ -388,9 +377,8 @@ pub fn split_remote(s: &str) -> Option<(&str, &str)> {
     (!h.is_empty() && !h.contains('/') && !h.starts_with('.')).then_some((h, p))
 }
 
-fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, Err> {
+fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> {
     let p = project_of(project)?;
-    check_name(&p, "project")?;
     let (rs, rd) = (split_remote(src), split_remote(dst));
     let vm = match (rs, rd) {
         (Some(_), Some(_)) => return Err(err(2, "usage", "gv cp: only one side may be remote")),
@@ -435,7 +423,7 @@ fn out(v: &Value) {
     println!("{v}");
 }
 
-fn dispatch(c: Cmd) -> Result<i32, Err> {
+fn dispatch(c: Cmd) -> Result<i32, AgentError> {
     match c {
         Cmd::List { project, refresh } => out(&json!(vms(&project_of(project)?, refresh)?)),
         Cmd::Projects { refresh } => {
@@ -470,7 +458,7 @@ fn dispatch(c: Cmd) -> Result<i32, Err> {
 pub fn run(args: &[String]) -> i32 {
     match parse(args).and_then(dispatch) {
         Ok(c) => c,
-        Result::Err(e) => {
+        Err(e) => {
             eprintln!("{}", e.json());
             e.code
         }
@@ -561,12 +549,12 @@ mod tests {
     #[test]
     fn names_and_dash_paths() {
         for ok in ["web", "web-2", "db.main_1", "0a"] {
-            assert!(valid_name(ok), "{ok}");
+            assert!(backend::name_ok(ok), "{ok}");
         }
         for bad in [
             "", "-x", ".x", "_x", "Web", "a b", "a/b", "a:b", "a;b", "a\nb",
         ] {
-            assert!(!valid_name(bad), "{bad:?}");
+            assert!(!backend::name_ok(bad), "{bad:?}");
         }
         // rejected before any gcloud call
         assert_eq!(cp("-rf", "web:/b", Some("p".into())).unwrap_err().code, 2);

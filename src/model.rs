@@ -56,3 +56,15 @@ impl std::fmt::Display for GvError {
     }
 }
 impl std::error::Error for GvError {}
+
+/// Bad invocation (missing or wrong arguments). Travels inside `anyhow::Error` (downcast with
+/// `e.downcast_ref::<Usage>()`); `main` prints it as `gv: <text>` instead of the friendly rendering.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Usage(pub String);
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Usage {}

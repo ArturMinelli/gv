@@ -7,17 +7,9 @@ use std::{
     path::Path,
 };
 
-/// Our real uid, parsed from the `Uid:` line of `/proc/self/status` (no libc needed).
-/// `None` when it cannot be read; callers must then treat every path as untrusted.
+/// Our real uid, from `getuid(2)` via rustix. Always available on Unix.
 pub fn my_uid() -> Option<u32> {
-    fs::read_to_string("/proc/self/status")
-        .ok()?
-        .lines()
-        .find_map(|l| l.strip_prefix("Uid:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+    Some(rustix::process::getuid().as_raw())
 }
 
 /// A real (non-symlink) directory owned by `uid` that nobody else can write to; a laxer mode
@@ -37,13 +29,6 @@ pub fn private_file(m: &fs::Metadata, uid: u32) -> bool {
     m.is_file() && m.uid() == uid && m.mode() & 0o077 == 0
 }
 
-/// `O_NOFOLLOW` for `OpenOptionsExt::custom_flags` (Linux value; differs between x86 and the rest).
-#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-pub const O_NOFOLLOW: i32 = 0o400000;
-/// `O_NOFOLLOW` for `OpenOptionsExt::custom_flags` (Linux value; differs between x86 and the rest).
-#[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
-pub const O_NOFOLLOW: i32 = 0o100000;
-
 /// Read a file we trust: opened without following symlinks, then checked with [`private_file`]
 /// on the open handle. `None` if untrusted, unreadable or larger than `max` bytes.
 pub fn read_private(p: &Path, max: u64) -> Option<(Vec<u8>, fs::Metadata)> {
@@ -51,7 +36,7 @@ pub fn read_private(p: &Path, max: u64) -> Option<(Vec<u8>, fs::Metadata)> {
     let uid = my_uid()?;
     let f = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(O_NOFOLLOW)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(p)
         .ok()?;
     let m = f.metadata().ok()?;

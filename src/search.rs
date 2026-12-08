@@ -1,4 +1,8 @@
 //! Tiny subsequence fuzzy matcher. Indices are char positions, for highlighting.
+//!
+//! Also the pure VM filter used by `tui` and `agent`: [`rows`] makes the searchable fields, [`matches`] ranks them.
+
+use crate::model::Instance;
 
 fn lc(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
@@ -88,9 +92,50 @@ pub fn filter(q: &str, fields: &[String]) -> Option<(i32, Vec<Vec<usize>>)> {
     Some((total, m))
 }
 
+/// Searchable fields per VM: name, zone, external ip (the order `filter` scores them in).
+pub fn rows(vms: &[Instance]) -> Vec<Vec<String>> {
+    let ip = |i: &Instance| i.ip.clone().unwrap_or_default();
+    vms.iter()
+        .map(|i| vec![i.name.clone(), i.zone.clone(), ip(i)])
+        .collect()
+}
+
+/// Instances matching `q`, best score first; ties keep their original order.
+pub fn matches(vms: &[Instance], q: &str) -> Vec<Instance> {
+    let mut v: Vec<(i32, usize)> = rows(vms)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| filter(q, r).map(|(s, _)| (s, i)))
+        .collect();
+
+    v.sort_by_key(|(s, _)| -s);
+    v.into_iter().map(|(_, i)| vms[i].clone()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn vm(name: &str) -> Instance {
+        Instance {
+            name: name.into(),
+            zone: "us-east1-b".into(),
+            status: "RUNNING".into(),
+            ip: None,
+            internal_ip: None,
+            machine_type: "e2-medium".into(),
+        }
+    }
+
+    #[test]
+    fn matches_ranks_and_filters() {
+        let vms = vec![vm("api-prod"), vm("web-1"), vm("db-prod")];
+        let names: Vec<_> = matches(&vms, "prod").into_iter().map(|v| v.name).collect();
+        // db-prod scores 67 and api-prod 66: an earlier match start costs a point
+        assert_eq!(names, vec!["db-prod", "api-prod"]);
+        let all: Vec<_> = matches(&vms, "").into_iter().map(|v| v.name).collect();
+        assert_eq!(all, vec!["api-prod", "web-1", "db-prod"]);
+    }
 
     #[test]
     fn subsequence() {

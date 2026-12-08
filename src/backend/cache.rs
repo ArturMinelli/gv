@@ -8,7 +8,7 @@
 //! entries with names that are not plain `[a-z0-9._-]` identifiers are dropped. Writes are
 //! best-effort and silently ignore I/O errors.
 
-use crate::backend::{fsutil, sshargv::argv_ok};
+use crate::backend::{fsutil, name_ok, sshargv::argv_ok};
 use crate::model::{Instance, Project};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -79,16 +79,6 @@ fn store<T: Serialize + ?Sized>(path: &Path, v: &T) {
         }
         None
     })();
-}
-
-fn name_ok(s: &str) -> bool {
-    s.len() <= MAX_FIELD
-        && s.as_bytes()
-            .first()
-            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-        && s.bytes().all(|c| {
-            c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'.' | b'_' | b'-')
-        })
 }
 
 fn short(s: &str) -> bool {
@@ -201,17 +191,6 @@ pub fn drop_argv(key: &str) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn name_validation() {
-        assert!(name_ok("web-1.a_b"));
-        assert!(name_ok("0x"));
-        for bad in ["", "-x", ".x", "A", "a/b", "a b", "a\u{e9}"] {
-            assert!(!name_ok(bad), "{bad}");
-        }
-        let long = "a".repeat(MAX_FIELD + 1);
-        assert!(!name_ok(&long));
-    }
 
     #[test]
     fn roundtrip_and_corruption() {

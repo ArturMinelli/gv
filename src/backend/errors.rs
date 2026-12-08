@@ -9,6 +9,17 @@ pub struct Friendly {
     pub hint: String,
 }
 
+/// Lowercase phrases gcloud prints when sign-in is needed; shared by [`friendly`] and [`is_auth`].
+const SIGN_IN: [&str; 7] = [
+    "reauthentication",
+    "gcloud auth login",
+    "no credentialed accounts",
+    "do not currently have an active account",
+    "invalid_grant",
+    "token has been expired",
+    "refresh token",
+];
+
 fn f(title: &str, hint: &str) -> Friendly {
     Friendly {
         title: title.into(),
@@ -80,15 +91,7 @@ pub fn friendly(stderr: &str) -> Friendly {
             "gcloud isn't installed",
             "install the Google Cloud CLI: https://cloud.google.com/sdk/docs/install",
         )
-    } else if has(&[
-        "reauthentication",
-        "gcloud auth login",
-        "no credentialed accounts",
-        "do not currently have an active account",
-        "invalid_grant",
-        "token has been expired",
-        "refresh token",
-    ]) {
+    } else if has(&SIGN_IN) {
         f("Sign-in needed", "run `gcloud auth login`, then try again")
     } else if has(&["4033"]) {
         f(
@@ -166,7 +169,7 @@ pub fn friendly(stderr: &str) -> Friendly {
             } else {
                 &l
             },
-            "run again, or try `gcloud auth login` if it keeps failing",
+            "run again; if it keeps failing, check your account with `gcloud auth list`",
         )
     }
 }
@@ -197,6 +200,12 @@ pub fn render(title: &str, hint: &str, extra: &[String]) -> String {
         o += &format!("    {} {}\n", p("36", "→"), strip_controls(e));
     }
     o
+}
+
+/// True when `e` matches gcloud's sign-in failure phrases, same list `friendly` uses.
+pub fn is_auth(e: &str) -> bool {
+    let e = e.to_lowercase();
+    SIGN_IN.iter().any(|k| e.contains(k))
 }
 
 #[cfg(test)]
@@ -265,6 +274,24 @@ mod tests {
                 .title
                 .contains("Project")
         );
+    }
+
+    #[test]
+    fn is_auth_is_specific() {
+        assert!(is_auth(
+            "Reauthentication failed. cannot prompt during non-interactive execution."
+        ));
+        assert!(is_auth(
+            "ERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected."
+        ));
+        assert!(is_auth(
+            "Sign-in needed: run `gcloud auth login`, then try again"
+        ));
+        assert!(!is_auth("Error while connecting [4033: 'not authorized']"));
+        assert!(!is_auth("ERROR: project 'auth-portal' was not found"));
+        assert!(!is_auth("Invalid value for field 'token'"));
+        let f = friendly("ERROR: something odd happened");
+        assert!(!is_auth(&format!("{}: {}", f.title, f.hint)));
     }
 
     #[test]

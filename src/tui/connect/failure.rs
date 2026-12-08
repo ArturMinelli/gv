@@ -2,9 +2,9 @@
 //!
 //! Pure string classification: no I/O, no terminal. Add new known failures to `ssh_failure`.
 use crate::backend;
+use crate::backend::errors::is_auth;
 use crate::model::{Action, Instance};
 use crate::tui::app::Banner;
-use crate::tui::is_auth;
 
 /// Turn a finished gcloud ssh into a friendly banner; None = the session itself was fine.
 pub(super) fn ssh_failure(

@@ -18,13 +18,6 @@ use std::time::Duration;
 /// Value of the pid slot meaning "cancelled": set by `kill_preflight`, honored by `capture`.
 pub(super) const CANCELLED: u32 = u32::MAX;
 
-/// SIGKILL a whole process group (best effort). Only call while the group leader is not yet reaped.
-fn kill_group(id: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{id}")])
-        .status();
-}
-
 /// Run `cmd` capturing output (stdin null, own process group).
 /// Ok(stdout, if want_out) on success, Err(stderr tail) on failure (empty if killed).
 ///
@@ -51,7 +44,7 @@ pub(super) fn capture(mut cmd: Command, pid: &AtomicU32, want_out: bool) -> Resu
         .is_err()
     {
         // cancelled before we started (or slot in use): don't run on
-        kill_group(id);
+        backend::kill_group(id);
         let _ = c.wait();
         pid.store(0, Ordering::SeqCst);
         return Err(String::new());
@@ -78,7 +71,7 @@ pub(super) fn capture(mut cmd: Command, pid: &AtomicU32, want_out: bool) -> Resu
         match c.try_wait() {
             Ok(Some(s)) => break Ok(s),
             Ok(None) if pid.load(Ordering::SeqCst) == CANCELLED => {
-                kill_group(id);
+                backend::kill_group(id);
                 let _ = c.kill();
                 break c.wait();
             }

@@ -6,8 +6,8 @@
 
 use crate::{
     agent, backend,
-    model::{self, Action},
-    tui,
+    model::{self, Action, Usage},
+    search, tui,
 };
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -34,7 +34,7 @@ keys: enter ssh | ctrl-t ssh via IAP | tab project | ctrl-y copy ip
 /// Run `f`; if it fails with an auth error, reauth on the tty and retry once.
 fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
     match f() {
-        Err(e) if tui::is_auth(&format!("{e:#}")) => {
+        Err(e) if backend::errors::is_auth(&format!("{e:#}")) => {
             backend::ensure_auth()?;
             f()
         }
@@ -65,7 +65,7 @@ fn refresh() -> Result<()> {
     Ok(())
 }
 
-/// Program entry: runs the CLI, prints failures (friendly, or `gv: ...` for usage errors)
+/// Program entry: runs the CLI, prints failures (friendly, or `gv: ...` for [`Usage`] errors)
 /// to stderr and exits with the resulting code. Never returns.
 pub fn main() -> ! {
     if let Some(w) = backend::secret_file_warning() {
@@ -74,11 +74,10 @@ pub fn main() -> ! {
     let code = match run(std::env::args().skip(1).collect()) {
         Ok(c) => c,
         Err(e) => {
-            let msg = format!("{e:#}");
-            if let Some(u) = msg.strip_prefix("usage: ") {
+            if let Some(u) = e.downcast_ref::<Usage>() {
                 eprintln!("gv: {u}");
             } else {
-                let f = backend::errors::friendly(&msg);
+                let f = backend::errors::friendly(&format!("{e:#}"));
                 eprint!("{}", backend::errors::render(&f.title, &f.hint, &[]));
             }
             1
@@ -141,7 +140,7 @@ fn install_skill(base: &std::path::Path) -> Result<std::path::PathBuf> {
     Ok(file)
 }
 
-/// Dispatch `args` (without argv[0]). Returns the exit code; usage errors are `Err` with a `usage: ` prefix.
+/// Dispatch `args` (without argv[0]). Returns the exit code; usage errors are [`Usage`] errors.
 fn run(args: Vec<String>) -> Result<i32> {
     if args.first().is_some_and(|a| agent::is_agent(a)) {
         return Ok(agent::run(&args));
@@ -181,7 +180,7 @@ fn run(args: Vec<String>) -> Result<i32> {
                 Some(d) => d,
                 None => std::env::var_os("HOME")
                     .map(|h| std::path::PathBuf::from(h).join(".claude/skills"))
-                    .ok_or_else(|| anyhow::anyhow!("usage: HOME is not set, pass --dir"))?,
+                    .ok_or_else(|| Usage("HOME is not set, pass --dir".into()))?,
             };
             println!("installed {}", install_skill(&base)?.display());
             return Ok(0);
@@ -196,12 +195,12 @@ fn run(args: Vec<String>) -> Result<i32> {
             let cached = backend::current_project()
                 .and_then(|p| Some((backend::cached_instances(&p)?.0, p)));
             if let (Some((vms, p)), false, false) = (cached, demo, opts.query.is_empty()) {
-                match tui::quick_matches(&vms, &opts.query).as_slice() {
+                match search::matches(&vms, &opts.query).as_slice() {
                     [one] => return connect(act, &p, one, false),
-                    [] => anyhow::bail!(
-                        "usage: no VM matches '{}' in project {p} (gv refresh to update the cache)",
+                    [] => anyhow::bail!(Usage(format!(
+                        "no VM matches '{}' in project {p} (gv refresh to update the cache)",
                         opts.query
-                    ),
+                    ))),
                     _ => {}
                 }
             }
@@ -209,9 +208,9 @@ fn run(args: Vec<String>) -> Result<i32> {
     }
 
     if !demo && !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        anyhow::bail!(
-            "usage: gv needs an interactive terminal (for scripts use `gv list|resolve|exec`, see gv help agent)"
-        );
+        anyhow::bail!(Usage(
+            "gv needs an interactive terminal (for scripts use `gv list|resolve|exec`, see gv help agent)".into()
+        ));
     }
 
     match tui::run(opts)? {
@@ -251,6 +250,17 @@ mod tests {
             format!("gv {}", env!("CARGO_PKG_VERSION"))
         );
         assert!(HELP.contains("--version"));
+    }
+
+    #[test]
+    fn usage_error_is_typed() {
+        let e: anyhow::Error = Usage("x".into()).into();
+        assert!(e.downcast_ref::<Usage>().is_some());
+        assert!(
+            anyhow::anyhow!("usage: x")
+                .downcast_ref::<Usage>()
+                .is_none()
+        );
     }
 
     #[test]
