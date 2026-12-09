@@ -49,7 +49,7 @@ fn refresh() -> Result<()> {
     let projects = with_auth(backend::fetch_projects)?;
     backend::store_projects(&projects);
 
-    let Some(p) = backend::current_project() else {
+    let Some(p) = backend::start_project() else {
         println!("refreshed {} projects (no active project)", projects.len());
         return Ok(());
     };
@@ -197,7 +197,7 @@ fn run(args: Vec<String>) -> Result<i32> {
             opts.query = query.join(" ");
 
             // one match: skip the TUI
-            let cached = backend::current_project()
+            let cached = backend::start_project()
                 .and_then(|p| Some((backend::cached_instances(&p)?.0, p)));
             if let (Some((vms, p)), false, false) = (cached, demo, opts.query.is_empty()) {
                 match search::matches(&vms, &opts.query).as_slice() {

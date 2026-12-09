@@ -105,6 +105,7 @@ pub(super) fn event_loop(
                     let cached = if demo {
                         None
                     } else {
+                        backend::store_last_project(&id);
                         backend::cached_instances(&id)
                     };
                     app.switch(id, cached);

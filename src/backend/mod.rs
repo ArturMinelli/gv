@@ -27,7 +27,7 @@ pub use proc::kill_group;
 // cache
 pub use cache::{
     cached_argv, cached_instances, cached_projects, drop_argv, store_argv, store_instances,
-    store_projects,
+    store_projects, last_project, start_project, store_last_project,
 };
 // gcloud calls
 pub use gcloud::{

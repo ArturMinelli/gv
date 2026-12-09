@@ -135,6 +135,23 @@ pub fn store_instances(project: &str, i: &[Instance]) {
     }
 }
 
+/// The project last opened in the TUI (`last-project.json`), if it is still a valid name.
+pub fn last_project() -> Option<String> {
+    load::<String>(&dir()?.join("last-project.json"))
+        .map(|(p, _)| p)
+        .filter(|p| name_ok(p))
+}
+/// Remember `id` as the project to reopen next time (best-effort).
+pub fn store_last_project(id: &str) {
+    if let (Some(d), true) = (dir(), name_ok(id)) {
+        store(&d.join("last-project.json"), id)
+    }
+}
+/// Where to start: the last project used in gv, else gcloud's active project.
+pub fn start_project() -> Option<String> {
+    last_project().or_else(crate::backend::current_project)
+}
+
 const MAX_ARGV: usize = 200;
 
 // shortcut: read-modify-write is not locked, so two gv processes can drop each other's entry (writes stay atomic, worst case is one extra dry-run); add a lock file if it ever matters.
@@ -204,6 +221,11 @@ mod tests {
         }];
         store_projects(&p);
         assert_eq!(cached_projects().unwrap().0, p);
+        assert!(last_project().is_none());
+        store_last_project("../bad"); // invalid names are never stored
+        assert!(last_project().is_none());
+        store_last_project("my-proj");
+        assert_eq!(last_project().as_deref(), Some("my-proj"));
         let i = vec![Instance {
             name: "n".into(),
             zone: "z".into(),

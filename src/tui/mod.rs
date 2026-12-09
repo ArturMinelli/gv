@@ -47,7 +47,7 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
     let project = if o.demo {
         Some("demo-project".into())
     } else {
-        backend::current_project()
+        backend::start_project()
     };
     let mut app = App::new(project.clone(), &o.query);
     app.iap = o.iap;
