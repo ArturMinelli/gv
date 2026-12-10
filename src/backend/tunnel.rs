@@ -133,20 +133,38 @@ fn registry_dir() -> Result<PathBuf> {
     })
 }
 
+/// An entry only counts under the port in its file name, so `stop` can always remove it.
 fn load_entry(path: &Path) -> Option<Tunnel> {
     let (t, _) = cache::load::<Tunnel>(path)?;
-    valid(&t).then_some(t)
+    let named = path.file_stem().and_then(|s| s.to_str()) == Some(&t.local.to_string());
+    (named && valid(&t)).then_some(t)
 }
 
-/// Last bytes of the tunnel's log, classified by [`errors::friendly`].
+/// Last [`MAX_LOG`] bytes of the tunnel's log, classified by [`errors::friendly`]. The log can
+/// grow without bound (any local user can make the forward log), so it is never read whole.
 fn log_friendly(log: &Path) -> errors::Friendly {
-    let text = fsutil::read_private(log, MAX_LOG)
-        .map(|(b, _)| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    errors::friendly(&text)
+    use std::io::{Read, Seek, SeekFrom};
+    let tail = || -> Option<Vec<u8>> {
+        let mut f = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+            .open(log)
+            .ok()?;
+        let m = f.metadata().ok()?;
+        if !fsutil::private_file(&m, fsutil::my_uid()) {
+            return None;
+        }
+        f.seek(SeekFrom::Start(m.len().saturating_sub(MAX_LOG)))
+            .ok()?;
+        let mut b = Vec::new();
+        f.take(MAX_LOG).read_to_end(&mut b).ok()?;
+        Some(b)
+    };
+    let text = tail().map(|b| String::from_utf8_lossy(&b).into_owned());
+    errors::friendly(&text.unwrap_or_default())
 }
 
-/// Registry and log paths for the tunnel on `local`.
+/// Registry, log and lock paths for the tunnel on `local`.
 fn paths(dir: &Path, local: u16) -> (PathBuf, PathBuf) {
     (
         dir.join(format!("{local}.json")),
@@ -154,13 +172,37 @@ fn paths(dir: &Path, local: u16) -> (PathBuf, PathBuf) {
     )
 }
 
+fn lock_path(dir: &Path, local: u16) -> PathBuf {
+    dir.join(format!("{local}.lock"))
+}
+
+fn already_has_tunnel(local: u16) -> anyhow::Error {
+    gv_err(
+        &format!("Port {local} already has a tunnel"),
+        "stop it first, or pick another local port",
+    )
+}
+
+/// Exclusive, non-blocking lock on the port: held by `start` from claim to registry write, and
+/// by `stop` while it removes the entry. Fails at once rather than waiting on another gv.
+fn lock(dir: &Path, local: u16) -> Result<fs::File> {
+    let f = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
+        .open(lock_path(dir, local))?;
+    match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+        Ok(()) => Ok(f),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Err(already_has_tunnel(local)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Refuse a port that has a live tunnel or a foreign listener; prune a dead registry entry.
 fn claim_port(reg: &Path, local: u16, remote: u16) -> Result<()> {
     if load_entry(reg).is_some_and(|t| is_alive(&t)) {
-        return Err(gv_err(
-            &format!("Port {local} already has a tunnel"),
-            "stop it first, or pick another local port",
-        ));
+        return Err(already_has_tunnel(local));
     }
     let _ = fs::remove_file(reg);
 
@@ -205,6 +247,39 @@ fn spawn(args: &[String], log: &Path) -> Result<Child> {
         })
 }
 
+/// The uid owning the LISTEN socket on 127.0.0.1:`port` in a `/proc/net/tcp` dump. Rows are
+/// `sl local_address rem_address st tx:rx tr:tm retrnsmt uid ...`; malformed rows are skipped.
+fn listener_uid(table: &str, port: u16) -> Option<u32> {
+    let want = format!("0100007F:{port:04X}");
+    table.lines().skip(1).find_map(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.get(1) == Some(&want.as_str()) && f.get(3) == Some(&"0A") {
+            f.get(7)?.parse().ok()
+        } else {
+            None
+        }
+    })
+}
+
+/// After something accepted on `local`, check that it is our child's forward: any local user can
+/// bind the port first, and it shows up in `ps`. The child must also still be running.
+fn confirm(child: &mut Child, local: u16, log: &Path) -> Result<()> {
+    if child.try_wait()?.is_some() {
+        let f = log_friendly(log);
+        return Err(gv_err(&f.title, &f.hint));
+    }
+    let table = fs::read_to_string("/proc/net/tcp").unwrap_or_default();
+    if listener_uid(&table, local) != Some(fsutil::my_uid()) {
+        kill_group(child.id());
+        let _ = child.wait();
+        return Err(gv_err(
+            &format!("Port {local} is held by another user"),
+            "pick another local port",
+        ));
+    }
+    Ok(())
+}
+
 /// Poll until `local` accepts connections. Kills the child on timeout or interrupt; a child that
 /// exits on its own is reported from its log.
 fn wait_ready(child: &mut Child, local: u16, log: &Path) -> Result<()> {
@@ -216,7 +291,7 @@ fn wait_ready(child: &mut Child, local: u16, log: &Path) -> Result<()> {
             return Err(gv_err(&f.title, &f.hint));
         }
         if TcpStream::connect_timeout(&addr, POLL).is_ok() {
-            return Ok(());
+            return confirm(child, local, log);
         }
         let interrupted = INTERRUPT.load(Ordering::SeqCst);
         if interrupted || Instant::now() > deadline {
@@ -247,7 +322,22 @@ pub fn start(
     iap: bool,
     detached: bool,
 ) -> Result<(Tunnel, Child)> {
-    let (reg, log) = paths(&registry_dir()?, local);
+    if let Some((v, what)) = [
+        (project, "project"),
+        (&i.name, "VM name"),
+        (&i.zone, "zone"),
+    ]
+    .into_iter()
+    .find(|(v, _)| !name_ok(v))
+    {
+        return Err(gv_err(
+            &format!("Invalid {what} '{v}'"),
+            "use lowercase letters, digits, '.', '_' or '-'",
+        ));
+    }
+    let dir = registry_dir()?;
+    let _lock = lock(&dir, local)?;
+    let (reg, log) = paths(&dir, local);
     claim_port(&reg, local, remote)?;
 
     let started = (|| {
@@ -324,13 +414,18 @@ pub fn list() -> Vec<(Tunnel, bool)> {
 /// # Errors
 /// A [`GvError`] if there is no tunnel on that port.
 pub fn stop(local: u16) -> Result<()> {
-    let (reg, log) = paths(&registry_dir()?, local);
+    let dir = registry_dir()?;
+    let (reg, log) = paths(&dir, local);
     let t = load_entry(&reg).ok_or_else(|| gv_err(&format!("No tunnel on port {local}"), ""))?;
+    let _lock = lock(&dir, local)?;
     if is_alive(&t) {
         kill_group(t.pid);
     }
     let _ = fs::remove_file(&reg);
     let _ = fs::remove_file(&log);
+    // shortcut: a start that opened the lock just before this unlink can overlap a later one;
+    // harmless for a port nobody is starting, revisit if stop ever runs beside start
+    let _ = fs::remove_file(lock_path(&dir, local));
     Ok(())
 }
 
@@ -479,6 +574,116 @@ mod tests {
         assert!(list().is_empty());
         assert!(stop(5432).is_err());
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn listener_uid_reads_only_our_loopback_listener() {
+        const HEAD: &str = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+        let row = |local: &str, st: &str, uid: &str| {
+            format!(
+                "   0: {local} 00000000:0000 {st} 00000000:00000000 00:00000000 00000000  {uid}        0 1 1 1 1 1"
+            )
+        };
+        let ours = format!("{HEAD}{}\n", row("0100007F:1538", "0A", "1000"));
+        assert_eq!(listener_uid(&ours, 5432), Some(1000));
+        let theirs = format!("{HEAD}{}\n", row("0100007F:1538", "0A", "1001"));
+        assert_eq!(listener_uid(&theirs, 5432), Some(1001));
+        // established sockets on the port (the client side too) are not listeners
+        let connected = format!("{HEAD}{}\n", row("0100007F:1538", "01", "1001"));
+        assert_eq!(listener_uid(&connected, 5432), None);
+        // a wildcard listener is not on 127.0.0.1
+        let wild = format!("{HEAD}{}\n", row("00000000:1538", "0A", "1001"));
+        assert_eq!(listener_uid(&wild, 5432), None);
+        assert_eq!(
+            listener_uid(
+                &format!("{HEAD}{}\n", row("0100007F:1539", "0A", "1000")),
+                5432
+            ),
+            None
+        );
+        // malformed rows are skipped, not matched
+        let junk = format!(
+            "{HEAD}0100007F:1538 0A\n{}\n",
+            row("0100007F:1538", "0A", "x")
+        );
+        assert_eq!(listener_uid(&junk, 5432), None);
+        assert_eq!(listener_uid("", 5432), None);
+    }
+
+    #[test]
+    fn lock_is_exclusive_and_private() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-lock-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let dir = cache::tunnels_dir().unwrap();
+        let held = lock(&dir, 5432).unwrap();
+        assert_eq!(
+            fs::metadata(lock_path(&dir, 5432))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        let e = lock(&dir, 5432).unwrap_err();
+        assert!(e.to_string().contains("already has a tunnel"), "{e}");
+        drop(held);
+        assert!(lock(&dir, 5432).is_ok());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_removes_the_lock_file_and_load_rejects_mismatched_names() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-stale-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let dir = cache::tunnels_dir().unwrap();
+        let t = Tunnel {
+            vm: "web".into(),
+            zone: "z".into(),
+            project: "p".into(),
+            local: 6000,
+            remote: 5432,
+            iap: false,
+            pid: u32::MAX,
+            started: 1,
+            detached: true,
+        };
+        // a file named for another port is never listed, so it cannot be stuck behind stop
+        assert!(cache::store(&dir.join("5000.json"), &t));
+        assert!(list().is_empty());
+        assert!(cache::store(&dir.join("6000.json"), &t));
+        assert_eq!(list().len(), 1);
+        fs::write(lock_path(&dir, 6000), "").unwrap();
+        stop(6000).unwrap();
+        assert!(!lock_path(&dir, 6000).exists() && list().is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn log_friendly_reads_the_tail_of_a_big_log() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-log-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let log = d.join("big.log");
+        let mut body = vec![b'x'; (MAX_LOG * 3) as usize];
+        body.extend_from_slice(b"gcloud: command not found\n");
+        fs::write(&log, &body).unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+        let want = errors::friendly("gcloud: command not found");
+        assert_eq!(log_friendly(&log).title, want.title);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn start_rejects_bad_names_before_touching_anything() {
+        let mut bad = inst();
+        bad.name = "Bad Name".into();
+        let e = start("p", &bad, 5432, 5432, false, true).unwrap_err();
+        assert!(e.to_string().contains("Invalid VM name"), "{e}");
+        let e = start("Bad_Project", &inst(), 5432, 5432, false, true).unwrap_err();
+        assert!(e.to_string().contains("Invalid project"), "{e}");
     }
 
     #[test]

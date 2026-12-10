@@ -35,7 +35,7 @@ keys: enter ssh | ctrl-t ssh via IAP | ctrl-o tunnel | ctrl-l tunnels
 fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
     match f() {
         Err(e) if backend::errors::is_auth(&format!("{e:#}")) => {
-            backend::ensure_auth()?;
+            backend::ensure_auth(true)?;
             f()
         }
         r => r,
@@ -231,7 +231,7 @@ fn connect(a: Action, project: &str, i: &model::Instance, demo: bool) -> Result<
         return Ok(0);
     }
 
-    backend::ensure_auth()?;
+    backend::ensure_auth(true)?;
     backend::run_action(a, project, i)
 }
 

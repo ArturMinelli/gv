@@ -139,7 +139,7 @@ gv tunnel stop PORT|VM|--all [--json] stop the forward on a local port, all forw
 
 - `--project` defaults to gcloud's current project.
 - Data comes from the cache unless `--refresh` is given or the cache is missing. `exec` and `cp` re-fetch once if the VM is not found or not RUNNING in the cache.
-- `<vm>`/`<query>` use the same fuzzy match as `gv ssh`; an exact name wins.
+- `resolve` and `list` fuzzy-match `<query>` like `gv ssh`. `exec`, `cp` and `tunnel` need an exact VM name: an unknown or partial name exits 3 and lists the fuzzy matches in `candidates`.
 - `exec` runs over non-interactive ssh with `BatchMode=yes`; remote stdout/stderr pass through and the exit code is the remote command's. It joins `<cmd...>` with spaces and the remote shell parses it, so pass one quoted string for pipes or redirects.
 - `cp` allows one remote side only; local paths must not start with `-`.
 - VM, zone and project names are validated against `[a-z0-9][a-z0-9._-]*` before gcloud is run.
@@ -164,10 +164,10 @@ Exit codes:
 | --- | --- |
 | 0 | ok |
 | 1 | generic error (including `--timeout` expiry and no project set) |
-| 2 | usage error |
+| 2 | usage error (including `--timeout` above 86400) |
 | 3 | VM not found |
 | 4 | ambiguous; the error JSON has a `candidates` array |
-| 5 | auth: run `gcloud auth login` (never re-authenticates interactively) |
+| 5 | auth: run `gcloud auth login`; agent commands never re-authenticate interactively, even on a tty |
 | 6 | VM is not RUNNING |
 | other (`exec`) | the remote command's exit code (255 = ssh failure) |
 
@@ -193,7 +193,9 @@ connecting…
 ⇄ localhost:5433 → prod-db:5432 · up (Ctrl-C to stop)
 ```
 
-On a terminal the tunnel stays attached until Ctrl-C, or until gcloud exits, which is an error. `--detach` returns at once and leaves it running; stop it later with `gv tunnel stop 5433`. `--json`, or a non-tty stdout, implies `--detach` and prints one JSON line. `gv tunnel stop VM` with several forwards asks which on a terminal and otherwise stops them all. `gv tunnel list` shows the forwards gv started (`up` or `dead`); `gv tunnel stop VM` stops all of a VM's forwards. Only `127.0.0.1` is bound, and the registry lives in the gv cache directory.
+On a terminal the tunnel stays attached until Ctrl-C, or until gcloud exits, which is an error. `--detach` returns at once and leaves it running; stop it later with `gv tunnel stop 5433`. `--json`, or a non-tty stdout, implies `--detach` and prints one JSON line. `gv tunnel stop VM` with several forwards asks which on a terminal and otherwise stops them all. `gv tunnel list` shows the forwards gv started (`up` or `dead`); `gv tunnel stop VM` stops all of a VM's forwards. `gv tunnel stop --all` keeps going past individual failures: JSON is `{"stopped":[ports]}`, plus `"failed":[{"local":N,"message":"..."}]` when something failed, and the exit code is 1 if any failed. A start refuses with "Port P is held by another user" if the port's listener belongs to another local user. Only `127.0.0.1` is bound, and the registry lives in the gv cache directory.
+
+**Security:** a tunnel has no authentication. On a shared machine, any local user can connect to the forwarded port and reach the VM service with your access. Do not tunnel sensitive services on shared hosts. Tunnel logs (`<cache>/gv/tunnels/<port>.log`) are not size-capped while a tunnel runs (known limitation).
 
 ## How connecting works
 
@@ -222,7 +224,7 @@ To clear everything: `rm -rf ~/.cache/gv` (or `$XDG_CACHE_HOME/gv`). Stale ssh m
 - No network calls of its own; only `gcloud`, `ssh`, `scp` and optionally `wl-copy`/`xclip` are spawned.
 - Cache files are treated as untrusted input: size-capped, entry-capped, names validated, and a cached ssh command is replayed only if it is an absolute path ending in `ssh` with no NUL/newline.
 - Text from gcloud and ssh is stripped of control characters before it is shown.
-- Agent `exec`/`cp` use `StrictHostKeyChecking=accept-new` (first connect works unattended; a changed host key still fails). Interactive connects use the ssh options gcloud itself generates.
+- Host keys: gcloud's own policy wins. Agent `exec`/`cp` pass `StrictHostKeyChecking=accept-new` only as a hint (ssh keeps the first `-o` value, which is gcloud's), so gv never weakens it. gcloud trusts a new VM's key on first connect and then pins it.
 - Credentials stay with gcloud. `gv` never reads tokens and never logs secrets.
 
 This is a summary, not a guarantee; see [SECURITY.md](SECURITY.md).
@@ -243,7 +245,7 @@ This is a summary, not a guarantee; see [SECURITY.md](SECURITY.md).
 - IAP 4033 / "IAP isn't authorized for this VM": you need `roles/iap.tunnelResourceAccessor` on the project. If the VM has a public IP, press `↵` on the failure screen to ssh directly.
 - IAP 4003 / "couldn't reach the VM": allow firewall ingress from `35.235.240.0/20` on tcp:22 and make sure the VM is running.
 - "Host key changed": run `ssh-keygen -R <ip> -f ~/.ssh/google_compute_known_hosts` (or delete that line), then retry.
-- "Sign-in needed": run `gcloud auth login`. The TUI path offers to do it on a terminal; the agent CLI exits 5 instead.
+- "Sign-in needed": run `gcloud auth login`. The TUI, `gv ssh` and `gv refresh` offer to do it on a terminal; agent commands exit 5 instead.
 - "SSH key was rejected": your key is not on the VM (OS Login or metadata); check `roles/compute.osLogin`.
 - A VM is missing or stale: `^r` in the TUI, or `gv refresh`.
 - "No external IP" on `^y`: the VM has none; use IAP.

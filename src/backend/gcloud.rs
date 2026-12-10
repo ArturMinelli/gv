@@ -214,16 +214,15 @@ pub fn run(args: &[&str]) -> Result<String> {
 /// Check that gcloud has usable credentials.
 ///
 /// # Errors
-/// A [`GvError`] if not logged in. On an interactive terminal with an expired login it first
-/// runs `gcloud auth login` (spawns a process, may open a browser) and succeeds if that does.
-pub fn ensure_auth() -> Result<()> {
+/// A [`GvError`] if not logged in. With `interactive` on a real terminal and an expired login,
+/// it first runs `gcloud auth login` (spawns a process, may open a browser) and succeeds if that does.
+pub fn ensure_auth(interactive: bool) -> Result<()> {
     let (ok, _, err) = run_capture(&["auth", "print-access-token", "--quiet"], TIMEOUT)?;
     if ok {
         return Ok(());
     }
-    // on a real terminal, let the user log in right here instead of failing
-    if std::io::IsTerminal::is_terminal(&std::io::stdin()) && crate::backend::errors::is_auth(&err)
-    {
+    let tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    if may_login(interactive, tty, &err) {
         eprintln!("gv: gcloud login expired; opening login...");
         if command(&["auth", "login"])
             .status()
@@ -233,6 +232,12 @@ pub fn ensure_auth() -> Result<()> {
         }
     }
     Err(friendly_err(&err))
+}
+
+/// Whether `ensure_auth` may spawn `gcloud auth login`: only a caller that allows prompts, on a tty,
+/// facing an auth error. Agent commands must never reauth interactively.
+fn may_login(interactive: bool, tty: bool, err: &str) -> bool {
+    interactive && tty && crate::backend::errors::is_auth(err)
 }
 
 /// Make `id` gcloud's active project (`gcloud config set project`; modifies gcloud's config).
@@ -353,6 +358,15 @@ pub fn fetch_instances(project: &str) -> Result<Vec<Instance>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn login_only_when_interactive_on_a_tty() {
+        let auth = "Reauthentication failed. cannot prompt during non-interactive execution.";
+        assert!(may_login(true, true, auth));
+        assert!(!may_login(false, true, auth)); // agent commands
+        assert!(!may_login(true, false, auth)); // no terminal to log in on
+        assert!(!may_login(true, true, "quota exceeded"));
+    }
 
     #[test]
     fn config_parser() {

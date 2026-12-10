@@ -249,7 +249,7 @@ pub(super) fn event_loop(
         if retry && !demo {
             authed = true;
             restore();
-            let r = backend::ensure_auth();
+            let r = backend::ensure_auth(true);
             *term = ratatui::init();
 
             app.err = r

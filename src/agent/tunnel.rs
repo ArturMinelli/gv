@@ -127,7 +127,7 @@ fn start(vm: &str, spec: &str, a: &TunnelArgs, json: bool) -> Result<i32, AgentE
         backend::tunnel::parse_ports(spec).map_err(|e| err(2, "usage", e.to_string()))?;
     let p = project_of(a.project.clone())?;
     auth()?;
-    let i = resolve_vm(&p, vm, true)?;
+    let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
     check_name(&i.zone, "zone")?;
     running(&i)?;
@@ -213,20 +213,40 @@ fn stop(target: &Target, json: bool) -> Result<i32, AgentError> {
     {
         hits = choose(hits)?;
     }
-    for t in &hits {
-        backend::tunnel::stop(t.local).map_err(lift)?;
+    // one failing stop must not leave the others running
+    let (mut stopped, mut failed) = (vec![], vec![]);
+    for t in hits {
+        match backend::tunnel::stop(t.local) {
+            Ok(()) => stopped.push(t),
+            Err(e) => failed.push((t, lift(e))),
+        }
     }
     if json {
-        out(&json!({"stopped": hits.iter().map(|t| t.local).collect::<Vec<_>>()}));
-    } else if hits.is_empty() {
+        out(&stop_json(&stopped, &failed));
+    } else if stopped.is_empty() && failed.is_empty() {
         println!("no tunnels");
     }
     if !json {
-        for t in &hits {
+        for t in &stopped {
             println!("stopped {}", t.route());
         }
+        for (t, e) in &failed {
+            eprintln!("could not stop {}: {}", t.route(), e.msg);
+        }
     }
-    Ok(0)
+    Ok(if failed.is_empty() { 0 } else { 1 })
+}
+
+/// `{"stopped":[ports]}`, plus `"failed":[{"local","message"}]` only when something failed.
+fn stop_json(stopped: &[Tunnel], failed: &[(Tunnel, AgentError)]) -> Value {
+    let mut v = json!({"stopped": stopped.iter().map(|t| t.local).collect::<Vec<_>>()});
+    if !failed.is_empty() {
+        v["failed"] = failed
+            .iter()
+            .map(|(t, e)| json!({"local": t.local, "message": e.msg}))
+            .collect();
+    }
+    v
 }
 
 /// Ask which of several tunnels to stop.
@@ -423,6 +443,17 @@ mod tests {
         assert_eq!(age(86399), "23h");
         assert_eq!(age(86400), "1d");
         assert_eq!((state(true), state(false)), ("up", "dead"));
+    }
+
+    #[test]
+    fn stop_report_shape() {
+        let ok = stop_json(&[tun("a", 1)], &[]);
+        assert_eq!(ok, json!({"stopped": [1]}));
+        let bad = stop_json(&[], &[(tun("b", 2), err(1, "error", "boom"))]);
+        assert_eq!(
+            bad,
+            json!({"stopped": [], "failed": [{"local": 2, "message": "boom"}]})
+        );
     }
 
     #[test]

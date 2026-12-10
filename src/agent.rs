@@ -29,7 +29,7 @@ pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
   gv list [--project P] [--refresh]     JSON array of {name,zone,status,ip,internal_ip,machine_type}
   gv projects [--refresh]               JSON array of {id,name}
   gv resolve <query> [--project P]      JSON object of the one matching VM, plus \"project\"
-  gv exec <vm> [--project P] [--timeout SECS] -- <cmd...>
+  gv exec <vm> [--project P] [--timeout SECS (max 86400)] -- <cmd...>
                                         run cmd over non-interactive ssh; remote stdout/stderr pass
                                         through, exit code = remote exit code (255 = ssh failure;
                                         remote codes may collide with gv's own 1-6)
@@ -41,8 +41,9 @@ pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
   gv tunnel stop PORT|VM|--all [--json] stop the forward on a local port, every forward to a VM, or all
   gv tunnel up <vm> <spec>              same as the start form, for VMs named list or stop
 P defaults to gcloud's current project. Data is read from the cache unless --refresh or the
-cache is missing. <vm>/<query> use the same fuzzy/substring match as `gv ssh`; an exact name wins.
-exec/cp re-fetch once if the VM is not found or not RUNNING in the cache. exec joins <cmd...>
+cache is missing. resolve/list use fuzzy/substring match like `gv ssh`; an exact name wins.
+exec/cp/tunnel start need an exact VM name (fuzzy hits only appear as candidates on not_found)
+and re-fetch once if the VM is not found or not RUNNING in the cache. exec joins <cmd...>
 with spaces and the remote shell parses it, so pass one quoted string for pipes/redirects.
 Errors: one line of JSON on stderr: {\"error\":CODE,\"message\":...,\"candidates\":[...]?}
 exit codes: 0 ok | 1 generic (incl. timeout) | 2 usage | 3 not found | 4 ambiguous (see candidates)
@@ -102,7 +103,7 @@ fn one_line(s: &str) -> String {
 }
 
 fn auth() -> Result<(), AgentError> {
-    backend::ensure_auth().map_err(|_| {
+    backend::ensure_auth(false).map_err(|_| {
         err(
             5,
             "auth",
@@ -215,12 +216,20 @@ pub fn parse(args: &[String]) -> Result<Cmd, AgentError> {
 }
 
 /// Pick the single VM for `q`: an exact name wins, else fuzzy matches must be unique.
-pub fn pick(vms: &[Instance], q: &str) -> Result<Instance, AgentError> {
-    let exact: Vec<_> = vms.iter().filter(|v| v.name == q).collect();
-    if let [one] = exact.as_slice() {
-        return Ok((*one).clone());
+/// With `exact`, a fuzzy hit is never returned; it only rides along as `candidates` on not_found.
+pub fn pick(vms: &[Instance], q: &str, exact: bool) -> Result<Instance, AgentError> {
+    let named: Vec<_> = vms.iter().filter(|v| v.name == q).cloned().collect();
+    if let [one] = named.as_slice() {
+        return Ok(one.clone());
     }
     let mut m = search::matches(vms, q);
+    if exact && named.is_empty() {
+        let cands = (!m.is_empty()).then_some(m);
+        return Err(AgentError {
+            cands,
+            ..err(3, "not_found", format!("no VM matches '{q}'"))
+        });
+    }
     match m.len() {
         0 => Err(err(3, "not_found", format!("no VM matches '{q}'"))),
         1 => Ok(m.remove(0)),
@@ -257,11 +266,16 @@ fn vms(project: &str, refresh: bool) -> Result<Vec<Instance>, AgentError> {
 }
 
 /// Resolve from cache; if the hit is missing or (when `need_running`) not RUNNING (miss or stale status), refetch once.
-fn resolve_vm(project: &str, q: &str, need_running: bool) -> Result<Instance, AgentError> {
-    let hit = backend::cached_instances(project).and_then(|(v, _)| pick(&v, q).ok());
+fn resolve_vm(
+    project: &str,
+    q: &str,
+    need_running: bool,
+    exact: bool,
+) -> Result<Instance, AgentError> {
+    let hit = backend::cached_instances(project).and_then(|(v, _)| pick(&v, q, exact).ok());
     match hit {
         Some(i) if !need_running || i.status == "RUNNING" => Ok(i),
-        _ => pick(&fetch(project)?, q),
+        _ => pick(&fetch(project)?, q, exact),
     }
 }
 
@@ -275,6 +289,8 @@ fn running(i: &Instance) -> Result<(), AgentError> {
     })
 }
 
+/// Upper bound for `exec --timeout`; keeps `Instant + Duration` far from overflow.
+const MAX_TIMEOUT_SECS: u64 = 86_400;
 const SSH_FLAGS: [&str; 2] = ["--quiet", "--verbosity=error"];
 // Note: gcloud itself emits `-o StrictHostKeyChecking=yes|no` BEFORE `--ssh-flag` values and ssh
 // keeps the first value, so this flag is effectively ignored: gcloud's own policy decides (verified
@@ -293,9 +309,16 @@ fn exec(
     timeout: Option<u64>,
     cmd: &[String],
 ) -> Result<i32, AgentError> {
+    if timeout.is_some_and(|s| s > MAX_TIMEOUT_SECS) {
+        return Err(err(
+            2,
+            "usage",
+            format!("--timeout must be at most {MAX_TIMEOUT_SECS}s (24h)"),
+        ));
+    }
     let p = project_of(project)?;
     auth()?;
-    let i = resolve_vm(&p, vm, true)?;
+    let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
     check_name(&i.zone, "zone")?;
     running(&i)?;
@@ -369,7 +392,7 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
         }
     }
     auth()?;
-    let i = resolve_vm(&p, vm, true)?;
+    let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
     check_name(&i.zone, "zone")?;
     running(&i)?;
@@ -413,7 +436,7 @@ fn dispatch(c: Cmd) -> Result<i32, AgentError> {
         }
         Cmd::Resolve { query, project } => {
             let p = project_of(project)?;
-            let mut v = json!(resolve_vm(&p, &query, false)?);
+            let mut v = json!(resolve_vm(&p, &query, false, false)?);
             v["project"] = json!(p);
             out(&v)
         }
@@ -543,15 +566,42 @@ mod tests {
     #[test]
     fn matching() {
         let v = [vm("web"), vm("web-2"), vm("db-main")];
-        assert_eq!(pick(&v, "web").unwrap().name, "web"); // exact beats substring
-        assert_eq!(pick(&v, "db").unwrap().name, "db-main");
-        assert_eq!(pick(&v, "zzzz").unwrap_err().code, 3);
+        assert_eq!(pick(&v, "web", false).unwrap().name, "web"); // exact beats substring
+        assert_eq!(pick(&v, "db", false).unwrap().name, "db-main");
+        assert_eq!(pick(&v, "zzzz", false).unwrap_err().code, 3);
         let w = [vm("app-a"), vm("app-b")];
-        let e = pick(&w, "app").unwrap_err();
+        let e = pick(&w, "app", false).unwrap_err();
         assert_eq!(e.code, 4);
         let j = e.json();
         assert_eq!(j["error"], "ambiguous");
         assert_eq!(j["candidates"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn exact_never_takes_a_fuzzy_hit() {
+        let stale = [vm("web-old")];
+        let e = pick(&stale, "web", true).unwrap_err();
+        assert_eq!((e.code, e.json()["error"].clone()), (3, json!("not_found")));
+        assert_eq!(e.json()["candidates"][0]["name"], "web-old");
+        assert_eq!(pick(&stale, "web-old", true).unwrap().name, "web-old");
+        // no fuzzy candidates at all: not_found without a candidates field
+        assert!(
+            pick(&stale, "zzz", true)
+                .unwrap_err()
+                .json()
+                .get("candidates")
+                .is_none()
+        );
+        // a same-name pair stays ambiguous under exact, never silently picks one
+        let dup = [vm("web"), vm("web")];
+        assert_eq!(pick(&dup, "web", true).unwrap_err().code, 4);
+    }
+
+    #[test]
+    fn timeout_is_bounded() {
+        let cmd = s(&["true"]);
+        let e = exec("w", None, Some(u64::MAX), &cmd).unwrap_err();
+        assert_eq!((e.code, e.json()["error"].clone()), (2, json!("usage")));
     }
 
     #[test]

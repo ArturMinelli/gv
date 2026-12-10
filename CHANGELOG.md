@@ -24,6 +24,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Removed the Nautilus and Cursor actions.
 - Minimum supported Rust is now 1.88 (what `ratatui 0.30` already required); CI checks it.
 - Agent commands (`gv list|projects|resolve|exec|cp`) are parsed with clap; usage errors name the missing argument.
+- Agent `exec`, `cp` and `tunnel` require an exact VM name (unknown or partial names exit 3 with fuzzy `candidates`); agent commands never run `gcloud auth login`, so expired credentials exit 5; `exec --timeout` is capped at 86400s; `tunnel stop` continues past failures and reports them in `failed`; a tunnel start refuses a port held by another local user and fails cleanly on concurrent starts.
 - Internals: `search` module (fuzzy filter) and `backend::errors::is_auth` moved out of `tui`; one shared name validator and process-group kill; `rustix` replaces `/proc` and hardcoded `O_NOFOLLOW`.
 
 ### Fixed
