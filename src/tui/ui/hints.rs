@@ -35,11 +35,11 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
         &[
             ("↵", if iap { "ssh (iap)" } else { "ssh" }),
             ("^t", "iap"),
+            ("^o", "tunnel"),
+            ("^l", "tunnels"),
             ("tab", "project"),
             ("^y", "copy ip"),
             ("^r", "reload"),
-            ("^o", "tunnel"),
-            ("^l", "tunnels"),
             ("esc", "quit"),
         ]
     };
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(text(hints(&keys, 5)), "↵ ssh");
         // never clips mid-word at 57 cols
         let s = render(&app(), 57, 16);
-        assert!(s.contains("^r reload") && !s.contains("esc qu"), "{s}");
-        assert!(render(&app(), 120, 16).contains("^l tunnels"));
+        assert!(s.contains("^l tunnels") && s.contains("tab project") && !s.contains("^y c"), "{s}");
+        assert!(render(&app(), 120, 16).contains("^r reload"));
     }
 }

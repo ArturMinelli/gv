@@ -190,6 +190,8 @@ pub struct TunnelForm {
     pub vm: Instance,
     /// `PORT` or `LOCAL:REMOTE`, as typed
     pub ports: String,
+    /// wizard step: 0 ports, 1 route, 2 lifetime
+    pub step: u8,
     pub iap: bool,
     pub detached: bool,
     pub busy: bool,
@@ -543,6 +545,7 @@ impl App {
         self.tunnel = Some(TunnelForm {
             vm: i,
             ports: String::new(),
+            step: 0,
             iap: self.iap,
             detached: false,
             busy: false,
@@ -553,23 +556,44 @@ impl App {
 
     /// Keys inside the popup never reach the list filter. Only Esc works while connecting.
     fn key_tunnel(&mut self, k: KeyEvent) -> Cmd {
-        if k.code == KeyCode::Esc {
-            self.tunnel = None;
-            return Cmd::None;
-        }
-        let Some(f) = self.tunnel.as_mut().filter(|f| !f.busy) else {
+        let Some(f) = self.tunnel.as_mut() else {
             return Cmd::None;
         };
-        match k.code {
-            KeyCode::Enter => return self.start_tunnel(),
-            KeyCode::Char(' ' | 'i') => f.iap = !f.iap,
-            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
-                f.detached = !f.detached;
+        if k.code == KeyCode::Esc {
+            if f.busy || f.step == 0 {
+                self.tunnel = None;
+            } else {
+                f.step -= 1;
+                f.err = None;
             }
-            KeyCode::Backspace => {
+            return Cmd::None;
+        }
+        if f.busy {
+            return Cmd::None;
+        }
+        let flip = matches!(
+            k.code,
+            KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Char('j' | 'k' | ' ')
+        );
+        match (f.step, k.code) {
+            (0, KeyCode::Enter) => {
+                if tunnel::parse_ports(&f.ports).is_ok() {
+                    f.step = 1;
+                }
+            }
+            (0, KeyCode::Backspace) => {
                 f.ports.pop();
             }
-            KeyCode::Char(c) if c.is_ascii_digit() || c == ':' => f.ports.push(c),
+            (0, KeyCode::Char(c)) if c.is_ascii_digit() || c == ':' => f.ports.push(c),
+            (1, KeyCode::Enter) => f.step = 2,
+            (1, KeyCode::Char('i')) => f.iap = !f.iap,
+            (1, _) if flip => f.iap = !f.iap,
+            (_, KeyCode::Enter) => return self.start_tunnel(),
+            (2, _) if flip => f.detached = !f.detached,
             _ => {}
         }
         Cmd::None
@@ -927,9 +951,14 @@ pub mod tests {
         assert!(a.list.q.is_empty() && a.tunnel.is_some());
 
         assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None); // empty ports
+        assert_eq!(a.tunnel.as_ref().unwrap().step, 0);
         typ(&mut a, "5433:5432");
-        press(&mut a, KeyCode::Char(' '), KeyModifiers::NONE); // iap on
-        press(&mut a, KeyCode::Right, KeyModifiers::NONE); // detached
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE); // route
+        assert_eq!(a.tunnel.as_ref().unwrap().step, 1);
+        press(&mut a, KeyCode::Char(' '), KeyModifiers::NONE); // via iap
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE); // lifetime
+        assert_eq!(a.tunnel.as_ref().unwrap().step, 2);
+        press(&mut a, KeyCode::Down, KeyModifiers::NONE); // detached
         match press(&mut a, KeyCode::Enter, KeyModifiers::NONE) {
             Cmd::Tunnel(f) => {
                 assert_eq!((f.project.as_str(), f.vm.name.as_str()), ("p1", "api-prod"));
@@ -941,8 +970,37 @@ pub mod tests {
             c => panic!("{c:?}"),
         }
         assert!(a.tunnel.as_ref().unwrap().busy && a.starting.len() == 1);
+        typ(&mut a, "9"); // busy: ignored
+        assert_eq!(a.tunnel.as_ref().unwrap().ports, "5433:5432");
         assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None);
+        press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // busy: closes
+        assert!(a.tunnel.is_none());
+    }
+
+    #[test]
+    fn tunnel_popup_steps_back() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        typ(&mut a, "5432");
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
+            Cmd::Tunnel(_)
+        ));
+        a.tunnel_fail(
+            5432,
+            Banner::new("Port 5432 is already in use", "pick another"),
+        );
+        assert_eq!(a.tunnel.as_ref().unwrap().step, 2);
+
+        press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // back to route, error cleared
+        let f = a.tunnel.as_ref().unwrap();
+        assert!(f.step == 1 && f.err.is_none() && !f.busy);
         press(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+        let f = a.tunnel.as_ref().unwrap();
+        assert!(f.step == 0 && f.ports == "5432");
+        press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // step 0: closes
         assert!(a.tunnel.is_none());
     }
 
@@ -952,7 +1010,7 @@ pub mod tests {
         press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
         typ(&mut a, "0");
         assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None);
-        assert!(!a.tunnel.as_ref().unwrap().busy);
+        assert!(!a.tunnel.as_ref().unwrap().busy && a.tunnel.as_ref().unwrap().step == 0);
 
         a.vms[0].status = "TERMINATED".into();
         a.tunnel = None;
@@ -968,6 +1026,8 @@ pub mod tests {
         let mut a = app();
         press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
         typ(&mut a, "5432");
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
         assert!(matches!(
             press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
             Cmd::Tunnel(_)
@@ -977,9 +1037,12 @@ pub mod tests {
             Banner::new("Port 5432 is already in use", "pick another"),
         );
         let f = a.tunnel.as_ref().unwrap();
-        assert!(!f.busy && f.err.is_some() && a.starting.is_empty());
+        assert!(!f.busy && f.err.is_some() && f.step == 2 && a.starting.is_empty());
 
-        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(
+            press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
+            Cmd::Tunnel(_)
+        ));
         a.tunnel_up(&tun("api-prod", 5432));
         assert!(a.tunnel.is_none());
         assert_eq!(a.note.as_deref(), Some("⇄ localhost:5432 → api-prod:5432"));

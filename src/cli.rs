@@ -28,8 +28,8 @@ usage:
 
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
 
-keys: enter ssh | ctrl-t ssh via IAP | tab project | ctrl-y copy ip
-      ctrl-o tunnel | ctrl-l tunnels | ctrl-r refresh | ctrl-j/k or arrows move | esc quit";
+keys: enter ssh | ctrl-t ssh via IAP | ctrl-o tunnel | ctrl-l tunnels
+      tab project | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit";
 
 /// Run `f`; if it fails with an auth error, reauth on the tty and retry once.
 fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
