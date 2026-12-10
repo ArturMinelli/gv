@@ -192,8 +192,8 @@ fn run(args: Vec<String>) -> Result<i32> {
             opts.query = query.join(" ");
 
             // one match: skip the TUI
-            let cached = backend::start_project()
-                .and_then(|p| Some((backend::cached_instances(&p)?.0, p)));
+            let cached =
+                backend::start_project().and_then(|p| Some((backend::cached_instances(&p)?.0, p)));
             if let (Some((vms, p)), false, false) = (cached, demo, opts.query.is_empty()) {
                 match search::matches(&vms, &opts.query).as_slice() {
                     [one] => return connect(act, &p, one, false),
