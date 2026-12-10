@@ -1,8 +1,10 @@
 //! UI state and transitions. Pure: no backend calls, no threads.
+use crate::backend::tunnel::{self, Tunnel};
 use crate::model::{Action, Instance, Project};
 use crate::search;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashSet;
+use std::process::Child;
 use std::time::{Duration, Instant};
 
 pub struct Hit {
@@ -167,6 +169,31 @@ pub enum Msg {
     Prefetched,
     Vms(String, Result<Vec<Instance>, String>),
     Projects(Result<Vec<Project>, String>),
+    /// result of a tunnel start on this local port; Ok carries the gcloud child (attached tunnels keep it)
+    Tunnel(u16, Result<(Tunnel, Child), Banner>),
+}
+
+/// A forward to start: `local` on this machine to `remote` on `vm` in `project`.
+#[derive(Debug, PartialEq)]
+pub struct Forward {
+    pub project: String,
+    pub vm: Instance,
+    pub local: u16,
+    pub remote: u16,
+    pub iap: bool,
+    pub detached: bool,
+}
+
+/// The `^o` popup: a forward of one VM, being typed, connecting, or failed.
+#[derive(Clone)]
+pub struct TunnelForm {
+    pub vm: Instance,
+    /// `PORT` or `LOCAL:REMOTE`, as typed
+    pub ports: String,
+    pub iap: bool,
+    pub detached: bool,
+    pub busy: bool,
+    pub err: Option<Banner>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -179,6 +206,10 @@ pub enum Cmd {
     Copy(String),
     /// user pressed Esc while connecting: the event loop kills the preflight
     Cancel,
+    /// start a forward on a worker thread
+    Tunnel(Forward),
+    /// stop the tunnel on this local port
+    StopTunnel(u16),
 }
 
 pub struct App {
@@ -201,6 +232,14 @@ pub struct App {
     pub tick: usize,
     pub iap: bool,
     pub connecting: Option<Connecting>,
+    /// registry snapshot (`tunnel::list`), refreshed about once a second by the event loop
+    pub registry: Vec<(Tunnel, bool)>,
+    /// starts still in flight: (vm, local, remote)
+    pub starting: Vec<(String, u16, u16)>,
+    /// the `^o` popup
+    pub tunnel: Option<TunnelForm>,
+    /// the `^l` card; Some = open, with the selected registry row
+    pub tunnel_list: Option<usize>,
 }
 
 impl App {
@@ -229,6 +268,10 @@ impl App {
             tick: 0,
             iap: false,
             connecting: None,
+            registry: vec![],
+            starting: vec![],
+            tunnel: None,
+            tunnel_list: None,
         }
     }
 
@@ -335,7 +378,11 @@ impl App {
                 Err(_) if self.pinned => {}
                 Err(e) => self.err = Some(Banner::from_raw(&e, self.loaded)),
             },
-            Msg::Connected(..) | Msg::Stage(..) | Msg::Fresh(..) | Msg::Prefetched => {} // handled by the event loop
+            Msg::Connected(..)
+            | Msg::Stage(..)
+            | Msg::Fresh(..)
+            | Msg::Prefetched
+            | Msg::Tunnel(..) => {} // handled by the event loop
             Msg::Vms(..) => {} // stale: user switched project meanwhile
             Msg::Projects(Ok(p)) => self.set_projects(p),
             Msg::Projects(Err(_)) if self.pinned => {}
@@ -402,6 +449,13 @@ impl App {
             return Cmd::None;
         }
 
+        if self.tunnel.is_some() {
+            return self.key_tunnel(k);
+        }
+        if self.tunnel_list.is_some() {
+            return self.key_tunnels(k);
+        }
+
         match k.code {
             KeyCode::Esc if self.err.is_some() => {
                 self.err = None;
@@ -420,6 +474,11 @@ impl App {
             KeyCode::Char('r') if ctrl => {
                 self.vms_busy = true;
                 Cmd::Refresh
+            }
+            KeyCode::Char('o') if ctrl => self.open_tunnel(),
+            KeyCode::Char('l') if ctrl => {
+                self.tunnel_list = Some(0);
+                Cmd::None
             }
             KeyCode::Char('y') if ctrl => match self.cur().and_then(|i| i.ip.clone()) {
                 Some(ip) => Cmd::Copy(ip),
@@ -471,6 +530,111 @@ impl App {
     fn pick(&mut self) -> Cmd {
         self.open_picker();
         Cmd::None
+    }
+
+    fn open_tunnel(&mut self) -> Cmd {
+        let Some(i) = self.cur().cloned() else {
+            return Cmd::None;
+        };
+        if i.status != "RUNNING" {
+            self.note = Some("✕ VM is not running".into());
+            return Cmd::None;
+        }
+        self.tunnel = Some(TunnelForm {
+            vm: i,
+            ports: String::new(),
+            iap: self.iap,
+            detached: false,
+            busy: false,
+            err: None,
+        });
+        Cmd::None
+    }
+
+    /// Keys inside the popup never reach the list filter. Only Esc works while connecting.
+    fn key_tunnel(&mut self, k: KeyEvent) -> Cmd {
+        if k.code == KeyCode::Esc {
+            self.tunnel = None;
+            return Cmd::None;
+        }
+        let Some(f) = self.tunnel.as_mut().filter(|f| !f.busy) else {
+            return Cmd::None;
+        };
+        match k.code {
+            KeyCode::Enter => return self.start_tunnel(),
+            KeyCode::Char(' ' | 'i') => f.iap = !f.iap,
+            KeyCode::Left | KeyCode::Right | KeyCode::Tab | KeyCode::BackTab => {
+                f.detached = !f.detached;
+            }
+            KeyCode::Backspace => {
+                f.ports.pop();
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() || c == ':' => f.ports.push(c),
+            _ => {}
+        }
+        Cmd::None
+    }
+
+    fn start_tunnel(&mut self) -> Cmd {
+        let Some(f) = self.tunnel.as_mut() else {
+            return Cmd::None;
+        };
+        let Ok((local, remote)) = tunnel::parse_ports(&f.ports) else {
+            return Cmd::None; // the inline error already says why
+        };
+        let Some(project) = self.project.clone() else {
+            return Cmd::None;
+        };
+        f.busy = true;
+        f.err = None;
+        self.starting.push((f.vm.name.clone(), local, remote));
+        Cmd::Tunnel(Forward {
+            project,
+            vm: f.vm.clone(),
+            local,
+            remote,
+            iap: f.iap,
+            detached: f.detached,
+        })
+    }
+
+    fn key_tunnels(&mut self, k: KeyEvent) -> Cmd {
+        if k.code == KeyCode::Esc {
+            self.tunnel_list = None;
+            return Cmd::None;
+        }
+        let last = self.registry.len().saturating_sub(1);
+        let sel = self.tunnel_list.unwrap_or(0).min(last);
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.tunnel_list = Some(sel.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => self.tunnel_list = Some((sel + 1).min(last)),
+            KeyCode::Char('x') if !self.registry.is_empty() => {
+                let (t, _) = self.registry.remove(sel);
+                self.tunnel_list = Some(sel.min(self.registry.len().saturating_sub(1)));
+                return Cmd::StopTunnel(t.local);
+            }
+            _ => {}
+        }
+        Cmd::None
+    }
+
+    /// A tunnel came up: it joins the snapshot, the popup closes, and the note says where it points.
+    pub fn tunnel_up(&mut self, t: &Tunnel) {
+        self.starting.retain(|s| s.1 != t.local);
+        self.registry.push((t.clone(), true));
+        if self.tunnel.as_ref().is_some_and(|f| f.busy) {
+            self.tunnel = None;
+        }
+        self.note = Some(format!("⇄ localhost:{} → {}:{}", t.local, t.vm, t.remote));
+    }
+
+    /// A start failed: an open popup keeps the error; one the user closed (Esc) ignores it.
+    pub fn tunnel_fail(&mut self, local: u16, b: Banner) {
+        self.starting.retain(|s| s.1 != local);
+        if let Some(f) = self.tunnel.as_mut().filter(|f| f.busy) {
+            f.busy = false;
+            f.err = Some(b);
+        }
     }
 }
 
@@ -737,5 +901,113 @@ pub mod tests {
         ));
         assert_eq!(a.cur().unwrap().name, "web-1");
         assert!(a.fresh);
+    }
+
+    pub fn tun(vm: &str, local: u16) -> Tunnel {
+        Tunnel {
+            vm: vm.into(),
+            zone: "us-east1-b".into(),
+            project: "p1".into(),
+            local,
+            remote: local,
+            iap: false,
+            pid: 1,
+            started: 1,
+            detached: false,
+        }
+    }
+
+    #[test]
+    fn tunnel_popup_keys() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        assert_eq!(a.tunnel.as_ref().unwrap().vm.name, "api-prod");
+
+        typ(&mut a, "x"); // swallowed by the popup, not the list filter
+        assert!(a.list.q.is_empty() && a.tunnel.is_some());
+
+        assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None); // empty ports
+        typ(&mut a, "5433:5432");
+        press(&mut a, KeyCode::Char(' '), KeyModifiers::NONE); // iap on
+        press(&mut a, KeyCode::Right, KeyModifiers::NONE); // detached
+        match press(&mut a, KeyCode::Enter, KeyModifiers::NONE) {
+            Cmd::Tunnel(f) => {
+                assert_eq!((f.project.as_str(), f.vm.name.as_str()), ("p1", "api-prod"));
+                assert_eq!(
+                    (f.local, f.remote, f.iap, f.detached),
+                    (5433, 5432, true, true)
+                );
+            }
+            c => panic!("{c:?}"),
+        }
+        assert!(a.tunnel.as_ref().unwrap().busy && a.starting.len() == 1);
+        assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None);
+        press(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(a.tunnel.is_none());
+    }
+
+    #[test]
+    fn tunnel_popup_bad_ports_and_not_running() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        typ(&mut a, "0");
+        assert_eq!(press(&mut a, KeyCode::Enter, KeyModifiers::NONE), Cmd::None);
+        assert!(!a.tunnel.as_ref().unwrap().busy);
+
+        a.vms[0].status = "TERMINATED".into();
+        a.tunnel = None;
+        assert_eq!(
+            press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL),
+            Cmd::None
+        );
+        assert!(a.tunnel.is_none() && a.note.as_deref() == Some("✕ VM is not running"));
+    }
+
+    #[test]
+    fn tunnel_result_closes_or_keeps_popup() {
+        let mut a = app();
+        press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
+        typ(&mut a, "5432");
+        assert!(matches!(
+            press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
+            Cmd::Tunnel(_)
+        ));
+        a.tunnel_fail(
+            5432,
+            Banner::new("Port 5432 is already in use", "pick another"),
+        );
+        let f = a.tunnel.as_ref().unwrap();
+        assert!(!f.busy && f.err.is_some() && a.starting.is_empty());
+
+        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+        a.tunnel_up(&tun("api-prod", 5432));
+        assert!(a.tunnel.is_none());
+        assert_eq!(a.note.as_deref(), Some("⇄ localhost:5432 → api-prod:5432"));
+        assert_eq!(a.registry.len(), 1);
+
+        // a failure after the user closed the popup is ignored
+        a.tunnel_fail(5432, Banner::new("late", "x"));
+        assert!(a.tunnel.is_none());
+    }
+
+    #[test]
+    fn tunnel_card_keys() {
+        let mut a = app();
+        a.registry = vec![(tun("api-prod", 5432), true), (tun("web-1", 8080), false)];
+        press(&mut a, KeyCode::Char('l'), KeyModifiers::CONTROL);
+        assert_eq!(a.tunnel_list, Some(0));
+        press(&mut a, KeyCode::Down, KeyModifiers::NONE);
+        press(&mut a, KeyCode::Down, KeyModifiers::NONE); // clamps at the last row
+        assert_eq!(a.tunnel_list, Some(1));
+        press(&mut a, KeyCode::Char('k'), KeyModifiers::NONE);
+        assert_eq!(a.tunnel_list, Some(0));
+
+        assert_eq!(
+            press(&mut a, KeyCode::Char('x'), KeyModifiers::NONE),
+            Cmd::StopTunnel(5432)
+        );
+        assert_eq!(a.registry.len(), 1);
+        assert_eq!(press(&mut a, KeyCode::Esc, KeyModifiers::NONE), Cmd::None);
+        assert!(a.tunnel_list.is_none());
     }
 }

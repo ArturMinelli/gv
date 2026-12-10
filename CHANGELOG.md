@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Tunnels: `gv tunnel [--iap] [--detach] VM [LOCAL:]REMOTE`, `gv tunnel list`, `gv tunnel stop PORT|VM|--all` (JSON for agents), and in the TUI `^o` (open) and `^l` (tunnels card) with a `⇄ port` badge on VM rows.
 - Dual license: `MIT OR Apache-2.0`.
 - `gv --version` / `-V`.
 - Fuzzy-search TUI for GCP VMs: project picker, VM list with colorblind-safe status glyphs and a state column, copy IP (`^y`).

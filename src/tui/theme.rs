@@ -16,6 +16,7 @@ pub const G_OK: &str = "✓";
 pub const G_RUN: &str = "●";
 pub const G_STOP: &str = "○";
 pub const G_WARN: &str = "▲";
+pub const G_TUN: &str = "⇄";
 
 /// NO_COLOR set and non-empty: styles go plain so glyph shapes carry the meaning. Read once.
 fn plain() -> bool {

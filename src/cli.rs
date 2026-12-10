@@ -26,10 +26,10 @@ usage:
   gv skill print     print the agent skill (SKILL.md) to stdout
   gv --help | --version
 
-agent (non-interactive, JSON): gv list|projects|resolve|exec|cp  (see `gv help agent`)
+agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
 
 keys: enter ssh | ctrl-t ssh via IAP | tab project | ctrl-y copy ip
-      ctrl-r refresh | ctrl-j/k or arrows move | esc quit";
+      ctrl-o tunnel | ctrl-l tunnels | ctrl-r refresh | ctrl-j/k or arrows move | esc quit";
 
 /// Run `f`; if it fails with an auth error, reauth on the tty and retry once.
 fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
@@ -272,6 +272,7 @@ mod tests {
     fn help_lists_every_command() {
         for w in [
             "project", "ssh", "refresh", "--iap", "list", "projects", "resolve", "exec", "cp",
+            "tunnel", "--detach", "--all",
         ] {
             assert!(HELP.contains(w) || agent::HELP.contains(w), "{w}");
         }

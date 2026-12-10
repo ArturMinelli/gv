@@ -39,7 +39,18 @@ fn dir() -> Option<PathBuf> {
     fsutil::private_dir(&d, uid).then_some(d)
 }
 
-fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
+/// `<cache>/gv/tunnels` for tunnel registry and log files; created and trust-checked like [`dir`].
+pub(crate) fn tunnels_dir() -> Option<PathBuf> {
+    let d = dir()?.join("tunnels");
+    let _ = fs::DirBuilder::new().mode(0o700).create(&d);
+    fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
+}
+
+/// Serializes tests that set the process-global `XDG_CACHE_HOME`.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
     let (bytes, meta) = fsutil::read_private(path, MAX_FILE)?;
     let age = meta.modified().ok()?.elapsed().unwrap_or_default();
     Some((serde_json::from_slice(&bytes).ok()?, age))
@@ -47,8 +58,9 @@ fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
 
 static TMP: AtomicU64 = AtomicU64::new(0);
 
-fn store<T: Serialize + ?Sized>(path: &Path, v: &T) {
-    let _ = (|| -> Option<()> {
+/// Atomic best-effort write; `true` if the file was written.
+pub(crate) fn store<T: Serialize + ?Sized>(path: &Path, v: &T) -> bool {
+    (|| -> Option<()> {
         dir()?; // re-verify trust right before writing
         let bytes = serde_json::to_vec(v).ok()?;
         // unique per pid and call; on a name collision just take the next number
@@ -77,7 +89,8 @@ fn store<T: Serialize + ?Sized>(path: &Path, v: &T) {
             }
         }
         None
-    })();
+    })()
+    .is_some()
 }
 
 fn short(s: &str) -> bool {
@@ -125,13 +138,13 @@ pub fn cached_instances(project: &str) -> Option<(Vec<Instance>, Duration)> {
 /// Write the project list to the cache (best-effort; writes `projects.json`).
 pub fn store_projects(p: &[Project]) {
     if let Some(d) = dir() {
-        store(&d.join("projects.json"), p)
+        store(&d.join("projects.json"), p);
     }
 }
 /// Write `project`'s instance list to the cache (best-effort; writes `instances-<project>.json`).
 pub fn store_instances(project: &str, i: &[Instance]) {
     if let Some(f) = inst_file(project) {
-        store(&f, i)
+        store(&f, i);
     }
 }
 
@@ -144,7 +157,7 @@ pub fn last_project() -> Option<String> {
 /// Remember `id` as the project to reopen next time (best-effort).
 pub fn store_last_project(id: &str) {
     if let (Some(d), true) = (dir(), name_ok(id)) {
-        store(&d.join("last-project.json"), id)
+        store(&d.join("last-project.json"), id);
     }
 }
 /// Where to start: the last project used in gv, else gcloud's active project.
@@ -181,7 +194,7 @@ fn put_argv(
 
 fn save_argv(v: &[(String, Vec<String>)]) {
     if let Some(d) = dir() {
-        store(&d.join("ssh-argv.json"), v)
+        store(&d.join("ssh-argv.json"), v);
     }
 }
 
@@ -211,6 +224,7 @@ mod tests {
 
     #[test]
     fn roundtrip_and_corruption() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("gv-test-{}", std::process::id()));
         // only test in this crate touching XDG_CACHE_HOME
         unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };

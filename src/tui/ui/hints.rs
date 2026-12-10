@@ -38,6 +38,8 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
             ("tab", "project"),
             ("^y", "copy ip"),
             ("^r", "reload"),
+            ("^o", "tunnel"),
+            ("^l", "tunnels"),
             ("esc", "quit"),
         ]
     };
@@ -77,5 +79,6 @@ mod tests {
         // never clips mid-word at 57 cols
         let s = render(&app(), 57, 16);
         assert!(s.contains("^r reload") && !s.contains("esc qu"), "{s}");
+        assert!(render(&app(), 120, 16).contains("^l tunnels"));
     }
 }

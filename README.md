@@ -94,6 +94,8 @@ Main list:
 | `^t` | ssh via IAP |
 | `tab` or `^p` | open the project picker |
 | `^y` | copy the selected VM's external IP (needs `wl-copy` or `xclip`) |
+| `^o` | open a tunnel to the selected VM (popup: ports, IAP, attached/detached) |
+| `^l` | tunnels card: list, stop (`x`) |
 | `^r` | reload VMs |
 | `↑` `↓` or `^k` `^j` | move selection |
 | `^u` | clear the filter |
@@ -114,6 +116,7 @@ gv                       VM picker for the current project
 gv project               open on the project picker
 gv ssh [--iap] [query]   pre-filtered picker; a single match connects at once
 gv refresh               refetch projects + instances into the cache
+gv tunnel [--iap] [--detach] <vm> [LOCAL:]REMOTE   forward a local port to a VM (see Tunnels)
 gv --demo                canned data, no gcloud (combine with the commands above)
 gv --help                help; `gv help agent` for the agent commands
 gv --version             print the version
@@ -129,6 +132,9 @@ gv projects [--refresh]               JSON array of {id,name}
 gv resolve <query> [--project P]      the one matching VM as JSON, plus "project"
 gv exec <vm> [--project P] [--timeout SECS] -- <cmd...>
 gv cp <src> <dst> [--project P]       scp -r; either side may be <vm>:<path>
+gv tunnel [--iap] [--detach] [--json] [--project P] <vm> [LOCAL:]REMOTE
+gv tunnel list [--json]               forwards gv started: LOCAL REMOTE VM STATE AGE
+gv tunnel stop PORT|VM|--all [--json] stop the forward on a local port, all forwards to a VM, or all
 ```
 
 - `--project` defaults to gcloud's current project.
@@ -176,6 +182,18 @@ gv skill print > SKILL.md                # any other agent
 ```
 
 Re-run `gv skill install` after upgrading `gv` to update it.
+
+## Tunnels
+
+`gv tunnel [--iap] <vm> [LOCAL:]REMOTE` forwards `localhost:LOCAL` to port `REMOTE` on the VM, over `gcloud compute ssh -N -L` (or IAP with `--iap`). A bare `5432` means `5432:5432`.
+
+```
+$ gv tunnel prod-db 5433:5432
+connecting…
+⇄ localhost:5433 → prod-db:5432 · up (Ctrl-C to stop)
+```
+
+On a terminal the tunnel stays attached until Ctrl-C, or until gcloud exits, which is an error. `--detach` returns at once and leaves it running; stop it later with `gv tunnel stop 5433`. A non-tty stdout implies `--detach --json`. `gv tunnel list` shows the forwards gv started (`up` or `dead`); `gv tunnel stop VM` stops all of a VM's forwards. Only `127.0.0.1` is bound, and the registry lives in the gv cache directory.
 
 ## How connecting works
 
@@ -254,7 +272,7 @@ src/
   main.rs            thin binary: calls gv::cli::main
   lib.rs             crate docs, module list
   cli.rs             argument parsing, dispatch, `gv ssh` / `gv refresh`
-  agent.rs           JSON CLI: list, projects, resolve, exec, cp
+  agent.rs           JSON CLI: list, projects, resolve, exec, cp, tunnel
   model.rs           plain data types (Project, Instance, Action, GvError)
   backend/
     gcloud.rs        gcloud calls, active project, secret env, hardened Command

@@ -27,6 +27,9 @@ gv list [--project P] [--refresh]       # [{name,zone,status,ip,internal_ip,mach
 gv resolve <query> [--project P]        # the single match + "project"; exit 3 none, 4 ambiguous
 gv exec <vm> [--project P] [--timeout SECS] -- <cmd...>   # non-interactive ssh; remote stdout/stderr and exit code pass through
 gv cp <src> <dst> [--project P]         # scp, recursive; <vm>:<path> on either side
+gv tunnel [--detach] [--iap] [--project P] <vm> [LOCAL:]REMOTE   # localhost:LOCAL -> vm:REMOTE; a bare PORT means the same port on both ends
+gv tunnel list [--json]                 # forwards gv started: LOCAL REMOTE VM STATE AGE
+gv tunnel stop <PORT|VM|--all>          # stop one forward, all forwards to a VM, or everything
 ```
 
 Output is JSON; parse with `jq`. Reads come from a cache; add `--refresh` if stale (exec/cp re-fetch once on their own). `<vm>` is a fuzzy/substring match, an exact name wins. Without `--project`, gcloud's current project is used. `gv help agent` prints this contract.
@@ -47,6 +50,10 @@ gv exec web-1 --project prod -- 'journalctl -u app -n 50 --no-pager | grep -i er
 
 Single-quote the command and avoid putting user-supplied text unescaped into it.
 
+## Tunnels
+
+`gv tunnel` forwards a local port to a port on a running VM (`gcloud compute ssh -N -L`). Always pass `--detach`: attached mode (the default on a terminal) blocks until Ctrl-C, and a non-tty stdout implies it anyway. A detached tunnel outlives the command; it prints one JSON line (`state` is `up`), and `gv tunnel list` shows what is still up. Close it with `gv tunnel stop <PORT>` when you are done. Tunnels only bind 127.0.0.1. `gv tunnel up <vm> <spec>` is the start form for a VM named `list` or `stop`.
+
 ## Errors and exit codes
 
 Errors are one JSON line on stderr: `{"error","message","candidates"?}`.
@@ -54,7 +61,7 @@ Errors are one JSON line on stderr: `{"error","message","candidates"?}`.
 - 3 not found: check spelling with `gv list`; try `--refresh` or another project.
 - 4 ambiguous: show `candidates` to the user and ask, or pick only if one matches the user's words exactly. Don't guess.
 - 5 auth: see hard rules. 6 VM not running: report, don't start.
-- 2 usage, 1 generic (includes `--timeout` expiry): read `message`. 255 = ssh itself failed (network, key, firewall), not the remote command.
+- 2 usage, 1 generic (includes `--timeout` expiry, a tunnel that exits, or a port that is already in use): read `message`. 255 = ssh itself failed (network, key, firewall), not the remote command.
 
 ## Projects
 

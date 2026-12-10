@@ -106,6 +106,17 @@ pub(super) fn dot(status: &str) -> Span<'static> {
     }
 }
 
+/// `⇄ 5432,8080`: the live tunnels on this VM in the current project, if any.
+fn badge(a: &App, vm: &str) -> Option<String> {
+    let ports: Vec<String> = a
+        .registry
+        .iter()
+        .filter(|(t, alive)| *alive && t.vm == vm && Some(&t.project) == a.project.as_ref())
+        .map(|(t, _)| t.local.to_string())
+        .collect();
+    (!ports.is_empty()).then(|| format!("{G_TUN} {}", ports.join(",")))
+}
+
 /// The VM table; empty and loading states are handled here.
 pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
     if a.list.hits.is_empty() {
@@ -124,9 +135,17 @@ pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
     // name column = what the fixed columns leave (highlight 2, dot 2, gaps 2 each)
     let others = 16 + if zone { 16 + 12 } else { 0 } + if mach { 14 } else { 0 };
     let cols = 3 + usize::from(zone) * 2 + usize::from(mach);
-    let namew = (r.width as usize)
-        .saturating_sub(4 + others + 2 * (cols - 1))
-        .max(4);
+    // the tunnel badge sits after the name: it takes its width from the name column, or is hidden when that would cut names short
+    let fill = (r.width as usize).saturating_sub(4 + others + 2 * (cols - 1));
+    let bw = a
+        .vms
+        .iter()
+        .filter_map(|i| badge(a, &i.name))
+        .map(|b| w(&b) + 2)
+        .max()
+        .unwrap_or(0);
+    let badges = fill >= bw + 12;
+    let namew = (fill - if badges { bw } else { 0 }).max(4);
     let dim = fg(DIM);
 
     let cell = |h: &Hit, col: usize, text: &str, st: Style, mw: usize| {
@@ -137,9 +156,14 @@ pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
         let i = &a.vms[h.i];
         let ip = i.ip.as_deref();
 
+        let mut name = hl(&i.name, &h.m[0], fg(FG), namew);
+        let tag = if badges { badge(a, &i.name) } else { None };
+        if let Some(b) = tag {
+            name.push(Span::styled(format!("  {b}"), fg(lerp(DIM, ACCENT, 0.5))));
+        }
         let mut c = vec![
             Cell::from(Line::from(dot(&i.status))),
-            cell(h, 0, &i.name, fg(FG), namew),
+            Cell::from(Line::from(name)),
         ];
         if zone {
             c.push(cell(h, 1, &i.zone, dim, 16));
@@ -234,6 +258,20 @@ mod tests {
             .into();
         assert_eq!(g, ["●", "○", "▲"]);
         assert!(render(&app(), 90, 16).contains("running"));
+    }
+
+    #[test]
+    fn tunnel_badge_on_vm_row() {
+        use crate::tui::app::tests::tun;
+        let mut a = app();
+        a.registry = vec![
+            (tun("web-1", 5432), true),
+            (tun("web-1", 8080), true),
+            (tun("api-prod", 9000), false), // dead: no badge
+        ];
+        let s = render(&a, 120, 16);
+        assert!(s.contains("⇄ 5432,8080") && !s.contains("9000"), "{s}");
+        assert!(!render(&a, 90, 16).contains("⇄")); // too narrow: badge hidden, names kept
     }
 
     #[test]

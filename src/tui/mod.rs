@@ -21,7 +21,7 @@ use crate::backend;
 use crate::model::{Action, Instance};
 use anyhow::Result;
 use app::App;
-use demo::{demo_projects, demo_vms};
+use demo::{demo_projects, demo_tunnels, demo_vms};
 use event_loop::event_loop;
 use refresh::refresh;
 use std::sync::mpsc::channel;
@@ -57,7 +57,9 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
     if o.demo {
         app.set_vms(demo_vms(), Duration::from_secs(180), false);
         app.set_projects(demo_projects());
+        app.registry = demo_tunnels();
     } else {
+        app.registry = backend::tunnel::list();
         if let Some((v, age)) = project.as_deref().and_then(backend::cached_instances) {
             app.set_vms(v, age, false);
         }

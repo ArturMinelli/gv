@@ -1,5 +1,7 @@
-//! Canned VMs and projects for `gv --demo` (no gcloud needed).
+//! Canned VMs, projects and tunnels for `gv --demo` (no gcloud needed).
+use crate::backend::tunnel::Tunnel;
 use crate::model::{Instance, Project};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Sample instances.
 pub(super) fn demo_vms() -> Vec<Instance> {
@@ -49,6 +51,28 @@ pub(super) fn demo_vms() -> Vec<Instance> {
             None,
             "e2-small",
         ),
+    ]
+}
+
+/// Sample registry: one live forward on db-primary and one dead one. Kept in memory, never written.
+pub(super) fn demo_tunnels() -> Vec<(Tunnel, bool)> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let t = |vm: &str, local: u16, detached: bool| Tunnel {
+        vm: vm.into(),
+        zone: "us-east1-b".into(),
+        project: "demo-project".into(),
+        local,
+        remote: local,
+        iap: false,
+        pid: 0,
+        started: now.saturating_sub(180),
+        detached,
+    };
+    vec![
+        (t("db-primary", 5432, false), true),
+        (t("api-prod-1", 8080, true), false),
     ]
 }
 

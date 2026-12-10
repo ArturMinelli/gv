@@ -8,6 +8,7 @@
 //!   best-effort and never fail the caller.
 //! * actions: [`run_action`] runs an interactive ssh session and summarizes failures.
 //! * errors: [`errors`] maps raw gcloud stderr to a title + hint.
+//! * tunnels: [`tunnel`] starts local port forwards (`gcloud compute ssh -N -L`) and tracks them in the cache.
 //!
 //! Fallible functions return [`anyhow::Result`]; user-facing failures carry a
 //! [`GvError`](crate::model::GvError) that can be recovered with `downcast_ref`.
@@ -19,6 +20,7 @@ pub(crate) mod fsutil;
 mod gcloud;
 mod proc;
 mod sshargv;
+pub mod tunnel;
 
 pub use sshargv::{argv_ok, split_shell};
 // actions
@@ -26,8 +28,8 @@ pub use actions::run_action;
 pub use proc::kill_group;
 // cache
 pub use cache::{
-    cached_argv, cached_instances, cached_projects, drop_argv, store_argv, store_instances,
-    store_projects, last_project, start_project, store_last_project,
+    cached_argv, cached_instances, cached_projects, drop_argv, last_project, start_project,
+    store_argv, store_instances, store_last_project, store_projects,
 };
 // gcloud calls
 pub use gcloud::{

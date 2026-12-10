@@ -1,10 +1,10 @@
 //! Background data fetching: stale-while-revalidate refresh of VMs and projects on worker threads.
 //!
 //! Results travel back to the event loop as `Msg::Vms` / `Msg::Projects`; this module never draws.
-use super::app::{App, Msg};
+use super::app::{App, Banner, Forward, Msg};
 use super::demo::{demo_projects, demo_vms};
 use crate::backend;
-use crate::model::{Instance, Project};
+use crate::model::{GvError, Instance, Project};
 use anyhow::Result;
 use std::sync::mpsc::Sender;
 use std::time::Duration;
@@ -23,6 +23,19 @@ pub(super) fn fetch_projects(demo: bool) -> Result<Vec<Project>> {
         return Ok(demo_projects());
     }
     backend::fetch_projects()
+}
+
+/// Start a forward on a worker thread: `tunnel::start` blocks until the port answers or 30s pass.
+pub(super) fn start_tunnel(tx: &Sender<Msg>, f: Forward) {
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let r = backend::tunnel::start(&f.project, &f.vm, f.local, f.remote, f.iap, f.detached)
+            .map_err(|e| match e.downcast_ref::<GvError>() {
+                Some(g) => Banner::new(&g.title, &g.hint),
+                None => Banner::from_raw(&format!("{e:#}"), false),
+            });
+        let _ = tx.send(Msg::Tunnel(f.local, r));
+    });
 }
 
 /// Spawn background refresh (stale-while-revalidate); results land in `tx`.

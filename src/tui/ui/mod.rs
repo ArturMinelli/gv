@@ -1,14 +1,15 @@
 //! Drawing: turns an `&App` into widgets on a `Frame`. Strictly read-only; no I/O, no state changes.
 //!
 //! One module per view: `list` (header, filter, table), `picker` (project overlay), `status` (banner/notes),
-//! `hints` (key hints and footers), `connecting` (connect/failed/done screen), `text` (width-aware helpers).
-//! `draw` is the only entry point and picks the view.
+//! `hints` (key hints and footers), `connecting` (connect/failed/done screen), `tunnel` (`^o` popup and `^l` card),
+//! `text` (width-aware helpers). `draw` is the only entry point and picks the view.
 mod connecting;
 mod hints;
 mod list;
 mod picker;
 mod status;
 mod text;
+mod tunnel;
 
 use super::app::App;
 use super::theme::*;
@@ -72,9 +73,14 @@ pub fn draw(f: &mut Frame, a: &App) {
     f.render_widget(Paragraph::new(st), status);
     hints::footer(f, a.picker.is_some(), a.iap, foot);
 
-    match &a.picker {
-        Some(p) => picker::picker(f, a, p, area),
-        None => f.set_cursor_position(cur),
+    if let Some(t) = &a.tunnel {
+        tunnel::form(f, a, t, area);
+    } else if a.tunnel_list.is_some() {
+        tunnel::tunnels(f, a, area);
+    } else if let Some(p) = &a.picker {
+        picker::picker(f, a, p, area);
+    } else {
+        f.set_cursor_position(cur);
     }
 }
 
