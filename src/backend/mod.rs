@@ -28,8 +28,9 @@ pub use actions::run_action;
 pub use proc::kill_group;
 // cache
 pub use cache::{
-    cached_argv, cached_instances, cached_projects, drop_argv, last_project, start_project,
-    store_argv, store_instances, store_last_project, store_projects,
+    cached_argv, cached_instances, cached_projects, drop_argv, last_project, mark_skill_hint,
+    skill_hint_version, start_project, store_argv, store_instances, store_last_project,
+    store_projects,
 };
 // gcloud calls
 pub use gcloud::{

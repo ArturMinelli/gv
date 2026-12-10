@@ -7,7 +7,7 @@
 use crate::{
     agent, backend,
     model::{self, Action, Usage},
-    search, tui,
+    search, skill, tui,
 };
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -24,6 +24,7 @@ usage:
   gv refresh         refetch projects + instances into the cache
   gv skill install [--dir D]  install the agent skill (default ~/.claude/skills)
   gv skill print     print the agent skill (SKILL.md) to stdout
+  gv skill status    is the installed skill current? (gv never changes it on its own)
   gv --help | --version
 
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
@@ -131,18 +132,8 @@ enum SkillCmd {
     },
     /// print SKILL.md to stdout
     Print,
-}
-
-/// The agent skill, embedded so `cargo install` users get it without the repo.
-const SKILL: &str = include_str!("../skills/gv/SKILL.md");
-
-/// Write the skill to `<base>/gv/SKILL.md`; returns the file path.
-fn install_skill(base: &std::path::Path) -> Result<std::path::PathBuf> {
-    let dir = base.join("gv");
-    std::fs::create_dir_all(&dir)?;
-    let file = dir.join("SKILL.md");
-    std::fs::write(&file, SKILL)?;
-    Ok(file)
+    /// show whether the installed skill matches this gv
+    Status,
 }
 
 /// Dispatch `args` (without argv[0]). Returns the exit code; usage errors are [`Usage`] errors.
@@ -177,17 +168,21 @@ fn run(args: Vec<String>) -> Result<i32> {
         }
         Some(Cmd::Refresh) => return refresh().map(|_| 0),
         Some(Cmd::Skill(SkillCmd::Print)) => {
-            print!("{SKILL}");
+            print!("{}", skill::SKILL);
+            return Ok(0);
+        }
+        Some(Cmd::Skill(SkillCmd::Status)) => {
+            let base = skill::default_base().ok_or_else(|| Usage("HOME is not set".into()))?;
+            println!("{}", skill::status(&base));
             return Ok(0);
         }
         Some(Cmd::Skill(SkillCmd::Install { dir })) => {
             let base = match dir {
                 Some(d) => d,
-                None => std::env::var_os("HOME")
-                    .map(|h| std::path::PathBuf::from(h).join(".claude/skills"))
+                None => skill::default_base()
                     .ok_or_else(|| Usage("HOME is not set, pass --dir".into()))?,
             };
-            println!("installed {}", install_skill(&base)?.display());
+            println!("installed {}", skill::install(&base)?.display());
             return Ok(0);
         }
         Some(Cmd::Project) => opts.picker = true,
@@ -238,15 +233,6 @@ fn connect(a: Action, project: &str, i: &model::Instance, demo: bool) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn install_skill_writes_embedded_file() {
-        let base = std::env::temp_dir().join(format!("gv-skill-test-{}", std::process::id()));
-        let file = install_skill(&base).unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), SKILL);
-        install_skill(&base).unwrap(); // overwrite is fine
-        std::fs::remove_dir_all(&base).unwrap();
-    }
 
     #[test]
     fn version_matches_package() {

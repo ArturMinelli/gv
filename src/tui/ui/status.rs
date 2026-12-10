@@ -42,7 +42,13 @@ pub(super) fn status_lines(a: &App, width: usize) -> Vec<Line<'static>> {
             v
         }
         (_, Some(n)) => {
-            let c = if n.starts_with(G_ERR) { RED } else { GREEN };
+            let c = if n.starts_with(G_ERR) {
+                RED
+            } else if n.starts_with(G_INFO) {
+                DIM
+            } else {
+                GREEN
+            };
             vec![Line::styled(trunc(n, width), fg(c))]
         }
         _ => vec![],
@@ -61,6 +67,26 @@ mod tests {
         a.err = Some(Banner::new("Sign-in needed", "run gcloud auth login"));
         let s = render(&a, 90, 16);
         assert!(s.contains("Sign-in needed") && s.contains("gcloud auth login"));
+    }
+
+    #[test]
+    fn skill_hint_is_a_dim_note_not_an_error() {
+        use crate::tui::theme::{DIM, G_INFO};
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut a = app();
+        a.note = Some(format!(
+            "{G_INFO} Your gv skill is from gv 0.1.0; run `gv skill install`."
+        ));
+        let mut t = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        t.draw(|f| crate::tui::ui::draw(f, &a)).unwrap();
+        let s = t.backend().to_string();
+        assert!(
+            s.contains("Your gv skill is from gv 0.1.0") && !s.contains('✕'),
+            "{s}"
+        );
+        let buf = t.backend().buffer();
+        let cell = buf.content.iter().find(|c| c.symbol() == G_INFO).unwrap();
+        assert_eq!(cell.fg, DIM);
     }
 
     #[test]

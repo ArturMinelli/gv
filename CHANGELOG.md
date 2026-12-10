@@ -4,8 +4,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
+- `gv skill install` stamps the skill with the gv version. After an upgrade, the TUI mentions once that an installed skill is outdated; `gv skill status` reports it on demand. gv never changes the skill on its own.
+- The TUI remembers the last project and reopens on it at startup.
 - Tunnels: `gv tunnel [--iap] [--detach] VM [LOCAL:]REMOTE`, `gv tunnel list`, `gv tunnel stop PORT|VM|--all` (JSON for agents), and in the TUI `^o` (open a detached tunnel: ports, then route) and `^l` (tunnels card) with a `⇄ port` badge on VM rows. TUI tunnels always keep running after gv quits.
+
+### Changed
+- **Breaking:** agent `exec`, `cp` and `tunnel` require an exact VM name. Unknown or partial names exit 3 and list fuzzy matches as `candidates`; `resolve` and `list` still fuzzy-match.
+- Agent commands never run `gcloud auth login`: expired credentials exit 5, even on a tty.
+- `exec --timeout` is capped at 86400s (larger values exit 2).
+- `gv tunnel stop` continues past individual failures and reports them in a `failed` list (exit 1).
+
+### Security
+- A tunnel start refuses a port whose listener belongs to another local user, and concurrent starts of the same port fail cleanly.
+- The TUI validates VM name, zone and project before starting a tunnel.
+- Docs: forwarded ports are open to every local user on a shared host; README host-key wording corrected.
+
+## [0.1.0] - 2026-12-08
+
+### Added
 - Dual license: `MIT OR Apache-2.0`.
 - `gv --version` / `-V`.
 - Fuzzy-search TUI for GCP VMs: project picker, VM list with colorblind-safe status glyphs and a state column, copy IP (`^y`).
@@ -24,7 +43,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - Removed the Nautilus and Cursor actions.
 - Minimum supported Rust is now 1.88 (what `ratatui 0.30` already required); CI checks it.
 - Agent commands (`gv list|projects|resolve|exec|cp`) are parsed with clap; usage errors name the missing argument.
-- Agent `exec`, `cp` and `tunnel` require an exact VM name (unknown or partial names exit 3 with fuzzy `candidates`); agent commands never run `gcloud auth login`, so expired credentials exit 5; `exec --timeout` is capped at 86400s; `tunnel stop` continues past failures and reports them in `failed`; a tunnel start refuses a port held by another local user and fails cleanly on concurrent starts.
 - Internals: `search` module (fuzzy filter) and `backend::errors::is_auth` moved out of `tui`; one shared name validator and process-group kill; `rustix` replaces `/proc` and hardcoded `O_NOFOLLOW`.
 
 ### Fixed

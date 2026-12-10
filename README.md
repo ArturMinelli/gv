@@ -179,9 +179,10 @@ Exit codes:
 gv skill install                         # ~/.claude/skills/gv/SKILL.md
 gv skill install --dir .claude/skills    # or just for one project
 gv skill print > SKILL.md                # any other agent
+gv skill status                          # is the installed skill current?
 ```
 
-Re-run `gv skill install` after upgrading `gv` to update it.
+An installed skill carries a version stamp. After you upgrade `gv`, the TUI mentions once that an installed skill is outdated; update it with `gv skill install`. `gv skill status` checks at any time. `gv` never changes the skill on its own.
 
 ## Tunnels
 

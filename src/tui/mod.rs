@@ -21,6 +21,7 @@ mod ui;
 
 use crate::backend;
 use crate::model::{Action, Instance};
+use crate::skill;
 use anyhow::Result;
 use app::App;
 use demo::{demo_projects, demo_tunnels, demo_vms};
@@ -68,6 +69,7 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
         if let Some((p, _)) = backend::cached_projects() {
             app.set_projects(p);
         }
+        app.note = skill::hint().map(|h| format!("{} {h}", theme::G_INFO));
     }
 
     if app.project.is_none() || o.picker {

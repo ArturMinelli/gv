@@ -217,6 +217,17 @@ pub fn drop_argv(key: &str) {
     save_argv(&put_argv(load_argv(), key, None))
 }
 
+/// The gv version the outdated-skill hint was last shown for (`skill-hint`), if readable.
+pub fn skill_hint_version() -> Option<String> {
+    load::<String>(&dir()?.join("skill-hint"))
+        .map(|(v, _)| v)
+        .filter(|v| short(v))
+}
+/// Record that the skill hint was shown for `version`; `false` when the cache is unusable.
+pub fn mark_skill_hint(version: &str) -> bool {
+    dir().is_some_and(|d| store(&d.join("skill-hint"), version))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,6 +313,17 @@ mod tests {
         assert!(cached_projects().is_none());
         store_projects(&p); // no-op, never panics
         assert!(fs::symlink_metadata(&g).unwrap().file_type().is_symlink());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn skill_hint_marker_roundtrip() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-hint-test-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        assert_eq!(skill_hint_version(), None);
+        assert!(mark_skill_hint("0.1.0"));
+        assert_eq!(skill_hint_version().as_deref(), Some("0.1.0"));
         let _ = fs::remove_dir_all(&d);
     }
 
