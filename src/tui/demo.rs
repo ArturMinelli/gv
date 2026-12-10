@@ -59,7 +59,7 @@ pub(super) fn demo_tunnels() -> Vec<(Tunnel, bool)> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let t = |vm: &str, local: u16, detached: bool| Tunnel {
+    let t = |vm: &str, local: u16| Tunnel {
         vm: vm.into(),
         zone: "us-east1-b".into(),
         project: "demo-project".into(),
@@ -68,11 +68,11 @@ pub(super) fn demo_tunnels() -> Vec<(Tunnel, bool)> {
         iap: false,
         pid: 0,
         started: now.saturating_sub(180),
-        detached,
+        detached: true,
     };
     vec![
-        (t("db-primary", 5432, false), true),
-        (t("api-prod-1", 8080, true), false),
+        (t("db-primary", 5432), true),
+        (t("api-prod-1", 8080), false),
     ]
 }
 

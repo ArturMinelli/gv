@@ -92,8 +92,8 @@ Main list:
 | type | filter by name, zone, ip (space-separated terms) |
 | `↵` | ssh (IAP if started with `gv ssh --iap`) |
 | `^t` | ssh via IAP |
-| `^o` | open a tunnel to the selected VM (popup: ports, IAP, attached/detached) |
-| `^l` | tunnels card: list, stop (`x`) |
+| `^o` | open a detached tunnel to the selected VM (popup: ports, then direct or IAP); it keeps running after gv quits |
+| `^l` | tunnels card: list, stop (`x`); quitting gv never stops tunnels |
 | `tab` or `^p` | open the project picker |
 | `^y` | copy the selected VM's external IP (needs `wl-copy` or `xclip`) |
 | `^r` | reload VMs |

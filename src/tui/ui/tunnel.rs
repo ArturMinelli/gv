@@ -49,13 +49,13 @@ fn radio(on: bool, label: &str, desc: &str, iw: usize) -> Line<'static> {
     ])
 }
 
-/// `^o`: a three-step wizard (ports, route, lifetime) with a progress header; the connecting or error block ends step 2.
+/// `^o`: a two-step wizard (ports, route) with a progress header; the connecting or error block ends the route step.
 pub(super) fn form(f: &mut Frame, a: &App, t: &TunnelForm, area: Rect) {
-    const STEPS: [&str; 3] = ["Ports", "Route", "Lifetime"];
+    const STEPS: [&str; 2] = ["Ports", "Route"];
     const LABEL: &str = "local → remote  "; // columns before the ports input
     let width = 56.min(area.width.saturating_sub(4));
     let iw = width.saturating_sub(6) as usize; // border and padding
-    let step = usize::from(t.step.min(2));
+    let step = usize::from(t.step.min(1));
     let port = tunnel::parse_ports(&t.ports);
     let route = match &port {
         Ok((l, r)) => format!("localhost:{l} → {}:{r}", t.vm.name),
@@ -63,7 +63,7 @@ pub(super) fn form(f: &mut Frame, a: &App, t: &TunnelForm, area: Rect) {
     };
 
     let mut head = vec![];
-    for i in 0..3 {
+    for i in 0..2 {
         if i > 0 {
             head.push(Span::raw(" "));
         }
@@ -104,7 +104,7 @@ pub(super) fn form(f: &mut Frame, a: &App, t: &TunnelForm, area: Rect) {
             }
             &[("↵", "next"), ("esc", "cancel")]
         }
-        1 => {
+        _ => {
             v.push(Line::styled(route.as_str(), fg(DIM)));
             v.push(Line::raw(""));
             v.push(radio(
@@ -114,19 +114,6 @@ pub(super) fn form(f: &mut Frame, a: &App, t: &TunnelForm, area: Rect) {
                 iw,
             ));
             v.push(radio(t.iap, "Via IAP", "For VMs without a public IP", iw));
-            &[("↑↓", "choose"), ("↵", "next"), ("esc", "back")]
-        }
-        _ => {
-            let how = if t.iap { "via IAP" } else { "direct" };
-            v.push(Line::styled(format!("{route} · {how}"), fg(DIM)));
-            v.push(Line::raw(""));
-            v.push(radio(!t.detached, "Attached", "Stops when gv quits", iw));
-            v.push(radio(
-                t.detached,
-                "Detached",
-                "Keeps running after gv quits",
-                iw,
-            ));
             &[("↑↓", "choose"), ("↵", "open tunnel"), ("esc", "back")]
         }
     };
@@ -196,11 +183,12 @@ pub(super) fn tunnels(f: &mut Frame, a: &App, area: Rect) {
         } else {
             (Span::styled(G_ERR, bold(RED)), "dead".into())
         };
-        let mode = if t.detached { "detached" } else { "attached" };
+        // TUI tunnels are always detached; only CLI attached ones carry a tag
+        let mode = if t.detached { "" } else { "  attached" };
         let row = Line::from(vec![
             glyph,
             Span::styled(format!(" {} → {}:{}", t.local, t.vm, t.remote), fg(FG)),
-            Span::styled(format!("  {state}  {mode}"), fg(DIM)),
+            Span::styled(format!("  {state}{mode}"), fg(DIM)),
         ]);
         v.push(if n == sel {
             row.style(Style::new().bg(SEL))
@@ -240,7 +228,6 @@ mod tests {
             ports: String::new(),
             step: 0,
             iap: true,
-            detached: false,
             busy: false,
             err: None,
         };
@@ -248,7 +235,7 @@ mod tests {
         let s = render(&a, 90, 24);
         for w in [
             "Tunnel · api-prod",
-            "● ○ ○  Ports",
+            "● ○  Ports",
             "5433:5432",
             "Type one port (5432)",
             "↵ next",
@@ -269,29 +256,16 @@ mod tests {
         a.tunnel = Some(t.clone());
         let s = render(&a, 90, 24);
         for w in [
-            "● ● ○  Route",
+            "● ●  Route",
             "localhost:5433 → api-prod:5432",
             "❯ Via IAP",
             "Direct",
             "For VMs without a public IP",
-            "↵ next",
-        ] {
-            assert!(s.contains(w), "{w}");
-        }
-
-        t.step = 2;
-        a.tunnel = Some(t.clone());
-        let s = render(&a, 90, 24);
-        for w in [
-            "● ● ●  Lifetime",
-            "via IAP",
-            "❯ Attached",
-            "Detached",
-            "Keeps running after gv quits",
             "↵ open tunnel",
         ] {
             assert!(s.contains(w), "{w}");
         }
+        assert!(!s.contains("Lifetime") && !s.contains("Attached"));
 
         t.err = Some(Banner::new("Port 5433 is already in use", "pick another"));
         a.tunnel = Some(t.clone());
@@ -312,7 +286,9 @@ mod tests {
         a.tunnel_list = Some(0);
         assert!(render(&a, 90, 24).contains("No tunnels. Press ^o on a VM to open one."));
 
-        a.registry = vec![(tun("web-1", 5432), true), (tun("api-prod", 8080), false)];
+        let mut cli = tun("api-prod", 8080);
+        cli.detached = false; // started by `gv tunnel` (attached)
+        a.registry = vec![(tun("web-1", 5432), true), (cli, false)];
         a.starting = vec![("db-prod".into(), 5433, 5432)];
         let s = render(&a, 90, 24);
         for w in [
@@ -324,5 +300,7 @@ mod tests {
         ] {
             assert!(s.contains(w), "{w}");
         }
+        // the detached row carries no mode tag: only one "attached" in the card
+        assert_eq!(s.matches("attached").count(), 1, "{s}");
     }
 }

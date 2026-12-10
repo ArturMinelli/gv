@@ -11,7 +11,7 @@ use std::{
     fs,
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -45,6 +45,13 @@ pub struct Tunnel {
     pub started: u64,
     /// Whether the caller let it run in the background.
     pub detached: bool,
+}
+
+impl Tunnel {
+    /// `localhost:LOCAL → vm:REMOTE`, the way people read a forward.
+    pub fn route(&self) -> String {
+        format!("localhost:{} → {}:{}", self.local, self.vm, self.remote)
+    }
 }
 
 fn gv_err(title: &str, hint: &str) -> anyhow::Error {
@@ -81,7 +88,7 @@ pub fn parse_ports(s: &str) -> Result<(u16, u16)> {
 }
 
 /// The `gcloud` arguments that forward `local` to `remote` on `i`.
-pub fn argv(project: &str, i: &Instance, local: u16, remote: u16, iap: bool) -> Vec<String> {
+fn argv(project: &str, i: &Instance, local: u16, remote: u16, iap: bool) -> Vec<String> {
     let mut a = vec![
         "compute",
         "ssh",
@@ -116,6 +123,15 @@ fn valid(t: &Tunnel) -> bool {
     name_ok(&t.vm) && name_ok(&t.zone) && name_ok(&t.project) && t.local != 0 && t.remote != 0
 }
 
+fn registry_dir() -> Result<PathBuf> {
+    cache::tunnels_dir().ok_or_else(|| {
+        gv_err(
+            "Cache directory is not usable",
+            "check $XDG_CACHE_HOME or $HOME",
+        )
+    })
+}
+
 fn load_entry(path: &Path) -> Option<Tunnel> {
     let (t, _) = cache::load::<Tunnel>(path)?;
     valid(&t).then_some(t)
@@ -144,12 +160,7 @@ pub fn start(
     iap: bool,
     detached: bool,
 ) -> Result<(Tunnel, Child)> {
-    let dir = cache::tunnels_dir().ok_or_else(|| {
-        gv_err(
-            "Cache directory is not usable",
-            "check $XDG_CACHE_HOME or $HOME",
-        )
-    })?;
+    let dir = registry_dir()?;
     let reg = dir.join(format!("{local}.json"));
     let log = dir.join(format!("{local}.log"));
 
@@ -252,7 +263,7 @@ pub fn start(
 
 /// Whether `t`'s process is still running the forward it was started with. Checks the forward
 /// spec in `/proc/<pid>/cmdline`, so a reused pid does not count; zombies have an empty cmdline.
-pub fn is_alive(t: &Tunnel) -> bool {
+fn is_alive(t: &Tunnel) -> bool {
     fs::read(format!("/proc/{}/cmdline", t.pid))
         .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&forward(t.local, t.remote)))
 }
@@ -282,12 +293,7 @@ pub fn list() -> Vec<(Tunnel, bool)> {
 /// # Errors
 /// A [`GvError`] if there is no tunnel on that port.
 pub fn stop(local: u16) -> Result<()> {
-    let dir = cache::tunnels_dir().ok_or_else(|| {
-        gv_err(
-            "Cache directory is not usable",
-            "check $XDG_CACHE_HOME or $HOME",
-        )
-    })?;
+    let dir = registry_dir()?;
     let reg = dir.join(format!("{local}.json"));
     let t = load_entry(&reg).ok_or_else(|| gv_err(&format!("No tunnel on port {local}"), ""))?;
     if is_alive(&t) {

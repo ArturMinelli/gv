@@ -16,7 +16,7 @@ use anyhow::Result;
 use crossterm::event::{self, Event};
 use ratatui::DefaultTerminal;
 use std::io::Write;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc::{Receiver, Sender};
@@ -41,19 +41,6 @@ fn copy(s: &str) -> bool {
     false
 }
 
-/// Attached tunnels this session started. Dropping it (quit, or a panic unwinding through the loop) stops them;
-/// detached ones were never put here, so they keep running.
-#[derive(Default)]
-struct Attached(Vec<(u16, Child)>);
-
-impl Drop for Attached {
-    fn drop(&mut self) {
-        for (local, _) in &self.0 {
-            let _ = backend::tunnel::stop(*local);
-        }
-    }
-}
-
 /// Run until the user quits or a session ends; Some(pick) is a demo-mode selection.
 pub(super) fn event_loop(
     term: &mut DefaultTerminal,
@@ -63,7 +50,7 @@ pub(super) fn event_loop(
     demo: bool,
 ) -> Result<Option<Pick>> {
     let (mut authed, mut attempt, mut pid) = (false, 0u64, Arc::new(AtomicU32::new(0)));
-    let (mut attached, mut polled) = (Attached::default(), Instant::now());
+    let mut polled = Instant::now();
     let mut fresh: Option<(String, Vec<String>)> = None; // dry-run argv whose probe failed: a retry reuses it
     let mut ready: Vec<String> = vec![]; // ssh argv for the direct handoff
     let (mut watch, mut prefetching, mut tried) = (
@@ -171,25 +158,17 @@ pub(super) fn event_loop(
             }
         }
 
-        // registry snapshot once a second (tunnels started elsewhere appear); also reaps attached children that exited
+        // registry snapshot once a second (tunnels started elsewhere appear)
         if !demo && polled.elapsed() >= Duration::from_secs(1) {
             polled = Instant::now();
             app.registry = backend::tunnel::list();
-            attached
-                .0
-                .retain_mut(|(_, c)| matches!(c.try_wait(), Ok(None)));
         }
 
         let mut retry = false;
         while let Ok(m) = rx.try_recv() {
             if let Msg::Tunnel(local, r) = m {
                 match r {
-                    Ok((t, child)) => {
-                        if !t.detached {
-                            attached.0.push((local, child));
-                        }
-                        app.tunnel_up(&t);
-                    }
+                    Ok(t) => app.tunnel_up(&t),
                     Err(b) => app.tunnel_fail(local, b),
                 }
                 continue;

@@ -40,7 +40,7 @@ fn dir() -> Option<PathBuf> {
 }
 
 /// `<cache>/gv/tunnels` for tunnel registry and log files; created and trust-checked like [`dir`].
-pub(crate) fn tunnels_dir() -> Option<PathBuf> {
+pub(super) fn tunnels_dir() -> Option<PathBuf> {
     let d = dir()?.join("tunnels");
     let _ = fs::DirBuilder::new().mode(0o700).create(&d);
     fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
@@ -48,9 +48,9 @@ pub(crate) fn tunnels_dir() -> Option<PathBuf> {
 
 /// Serializes tests that set the process-global `XDG_CACHE_HOME`.
 #[cfg(test)]
-pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
+pub(super) fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
     let (bytes, meta) = fsutil::read_private(path, MAX_FILE)?;
     let age = meta.modified().ok()?.elapsed().unwrap_or_default();
     Some((serde_json::from_slice(&bytes).ok()?, age))
@@ -59,7 +59,7 @@ pub(crate) fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
 static TMP: AtomicU64 = AtomicU64::new(0);
 
 /// Atomic best-effort write; `true` if the file was written.
-pub(crate) fn store<T: Serialize + ?Sized>(path: &Path, v: &T) -> bool {
+pub(super) fn store<T: Serialize + ?Sized>(path: &Path, v: &T) -> bool {
     (|| -> Option<()> {
         dir()?; // re-verify trust right before writing
         let bytes = serde_json::to_vec(v).ok()?;
@@ -226,7 +226,7 @@ mod tests {
     fn roundtrip_and_corruption() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("gv-test-{}", std::process::id()));
-        // only test in this crate touching XDG_CACHE_HOME
+        // XDG_CACHE_HOME is process-global: every test that sets it holds ENV_LOCK
         unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
         assert!(cached_projects().is_none());
         let p = vec![Project {

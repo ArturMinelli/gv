@@ -106,15 +106,15 @@ pub(super) fn dot(status: &str) -> Span<'static> {
     }
 }
 
-/// `⇄ 5432,8080`: the live tunnels on this VM in the current project, if any.
+/// `⇄ 5432→5432, 8080→80` (local→remote): the live tunnels on this VM in the current project, if any.
 fn badge(a: &App, vm: &str) -> Option<String> {
     let ports: Vec<String> = a
         .registry
         .iter()
         .filter(|(t, alive)| *alive && t.vm == vm && Some(&t.project) == a.project.as_ref())
-        .map(|(t, _)| t.local.to_string())
+        .map(|(t, _)| format!("{}→{}", t.local, t.remote))
         .collect();
-    (!ports.is_empty()).then(|| format!("{G_TUN} {}", ports.join(",")))
+    (!ports.is_empty()).then(|| format!("{G_TUN} {}", ports.join(", ")))
 }
 
 /// The VM table; empty and loading states are handled here.
@@ -264,13 +264,18 @@ mod tests {
     fn tunnel_badge_on_vm_row() {
         use crate::tui::app::tests::tun;
         let mut a = app();
+        let mut web = tun("web-1", 8080);
+        web.remote = 80;
         a.registry = vec![
             (tun("web-1", 5432), true),
-            (tun("web-1", 8080), true),
+            (web, true),
             (tun("api-prod", 9000), false), // dead: no badge
         ];
         let s = render(&a, 120, 16);
-        assert!(s.contains("⇄ 5432,8080") && !s.contains("9000"), "{s}");
+        assert!(
+            s.contains("⇄ 5432→5432, 8080→80") && !s.contains("9000"),
+            "{s}"
+        );
         assert!(!render(&a, 90, 16).contains("⇄")); // too narrow: badge hidden, names kept
     }
 

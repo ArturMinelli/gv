@@ -494,10 +494,7 @@ fn tunnel_json(t: &backend::tunnel::Tunnel, alive: bool) -> Value {
 
 /// The status line, e.g. `⇄ localhost:5432 → prod-db:5432 · up (Ctrl-C to stop)`.
 fn status(t: &backend::tunnel::Tunnel, tail: &str) -> String {
-    format!(
-        "⇄ localhost:{} → {}:{} · up {tail}",
-        t.local, t.vm, t.remote
-    )
+    format!("⇄ {} · up {tail}", t.route())
 }
 
 fn tunnel(a: &TunnelArgs) -> Result<i32, AgentError> {
@@ -630,7 +627,7 @@ fn stop(target: Target, json: bool) -> Result<i32, AgentError> {
     }
     for t in &hits {
         if !json {
-            println!("stopped localhost:{} → {}:{}", t.local, t.vm, t.remote);
+            println!("stopped {}", t.route());
         }
     }
     Ok(0)
@@ -639,7 +636,7 @@ fn stop(target: Target, json: bool) -> Result<i32, AgentError> {
 /// Ask which of several tunnels to stop: a number, or `a` for all.
 fn choose(hits: Vec<backend::tunnel::Tunnel>) -> Result<Vec<backend::tunnel::Tunnel>, AgentError> {
     for (n, t) in hits.iter().enumerate() {
-        eprintln!("  {}) localhost:{} → {}:{}", n + 1, t.local, t.vm, t.remote);
+        eprintln!("  {}) {}", n + 1, t.route());
     }
     eprint!("stop which? [1-{}, a=all]: ", hits.len());
     let _ = std::io::stderr().flush();

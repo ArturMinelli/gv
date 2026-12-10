@@ -4,7 +4,6 @@ use crate::model::{Action, Instance, Project};
 use crate::search;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use std::collections::HashSet;
-use std::process::Child;
 use std::time::{Duration, Instant};
 
 pub struct Hit {
@@ -169,8 +168,8 @@ pub enum Msg {
     Prefetched,
     Vms(String, Result<Vec<Instance>, String>),
     Projects(Result<Vec<Project>, String>),
-    /// result of a tunnel start on this local port; Ok carries the gcloud child (attached tunnels keep it)
-    Tunnel(u16, Result<(Tunnel, Child), Banner>),
+    /// result of a detached tunnel start on this local port
+    Tunnel(u16, Result<Tunnel, Banner>),
 }
 
 /// A forward to start: `local` on this machine to `remote` on `vm` in `project`.
@@ -181,7 +180,6 @@ pub struct Forward {
     pub local: u16,
     pub remote: u16,
     pub iap: bool,
-    pub detached: bool,
 }
 
 /// The `^o` popup: a forward of one VM, being typed, connecting, or failed.
@@ -190,10 +188,9 @@ pub struct TunnelForm {
     pub vm: Instance,
     /// `PORT` or `LOCAL:REMOTE`, as typed
     pub ports: String,
-    /// wizard step: 0 ports, 1 route, 2 lifetime
+    /// wizard step: 0 ports, 1 route
     pub step: u8,
     pub iap: bool,
-    pub detached: bool,
     pub busy: bool,
     pub err: Option<Banner>,
 }
@@ -547,7 +544,6 @@ impl App {
             ports: String::new(),
             step: 0,
             iap: self.iap,
-            detached: false,
             busy: false,
             err: None,
         });
@@ -589,11 +585,9 @@ impl App {
                 f.ports.pop();
             }
             (0, KeyCode::Char(c)) if c.is_ascii_digit() || c == ':' => f.ports.push(c),
-            (1, KeyCode::Enter) => f.step = 2,
+            (1, KeyCode::Enter) => return self.start_tunnel(),
             (1, KeyCode::Char('i')) => f.iap = !f.iap,
             (1, _) if flip => f.iap = !f.iap,
-            (_, KeyCode::Enter) => return self.start_tunnel(),
-            (2, _) if flip => f.detached = !f.detached,
             _ => {}
         }
         Cmd::None
@@ -618,7 +612,6 @@ impl App {
             local,
             remote,
             iap: f.iap,
-            detached: f.detached,
         })
     }
 
@@ -649,7 +642,7 @@ impl App {
         if self.tunnel.as_ref().is_some_and(|f| f.busy) {
             self.tunnel = None;
         }
-        self.note = Some(format!("⇄ localhost:{} → {}:{}", t.local, t.vm, t.remote));
+        self.note = Some(format!("⇄ {}", t.route()));
     }
 
     /// A start failed: an open popup keeps the error; one the user closed (Esc) ignores it.
@@ -937,7 +930,7 @@ pub mod tests {
             iap: false,
             pid: 1,
             started: 1,
-            detached: false,
+            detached: true,
         }
     }
 
@@ -956,16 +949,11 @@ pub mod tests {
         press(&mut a, KeyCode::Enter, KeyModifiers::NONE); // route
         assert_eq!(a.tunnel.as_ref().unwrap().step, 1);
         press(&mut a, KeyCode::Char(' '), KeyModifiers::NONE); // via iap
-        press(&mut a, KeyCode::Enter, KeyModifiers::NONE); // lifetime
-        assert_eq!(a.tunnel.as_ref().unwrap().step, 2);
-        press(&mut a, KeyCode::Down, KeyModifiers::NONE); // detached
         match press(&mut a, KeyCode::Enter, KeyModifiers::NONE) {
+            // open
             Cmd::Tunnel(f) => {
                 assert_eq!((f.project.as_str(), f.vm.name.as_str()), ("p1", "api-prod"));
-                assert_eq!(
-                    (f.local, f.remote, f.iap, f.detached),
-                    (5433, 5432, true, true)
-                );
+                assert_eq!((f.local, f.remote, f.iap), (5433, 5432, true));
             }
             c => panic!("{c:?}"),
         }
@@ -983,7 +971,6 @@ pub mod tests {
         press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
         typ(&mut a, "5432");
         press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
         assert!(matches!(
             press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
             Cmd::Tunnel(_)
@@ -992,14 +979,12 @@ pub mod tests {
             5432,
             Banner::new("Port 5432 is already in use", "pick another"),
         );
-        assert_eq!(a.tunnel.as_ref().unwrap().step, 2);
+        assert_eq!(a.tunnel.as_ref().unwrap().step, 1); // the failed start stays on route, error shown
+        assert!(a.tunnel.as_ref().unwrap().err.is_some());
 
-        press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // back to route, error cleared
+        press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // back to ports, error cleared
         let f = a.tunnel.as_ref().unwrap();
-        assert!(f.step == 1 && f.err.is_none() && !f.busy);
-        press(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-        let f = a.tunnel.as_ref().unwrap();
-        assert!(f.step == 0 && f.ports == "5432");
+        assert!(f.step == 0 && f.err.is_none() && !f.busy && f.ports == "5432");
         press(&mut a, KeyCode::Esc, KeyModifiers::NONE); // step 0: closes
         assert!(a.tunnel.is_none());
     }
@@ -1027,7 +1012,6 @@ pub mod tests {
         press(&mut a, KeyCode::Char('o'), KeyModifiers::CONTROL);
         typ(&mut a, "5432");
         press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-        press(&mut a, KeyCode::Enter, KeyModifiers::NONE);
         assert!(matches!(
             press(&mut a, KeyCode::Enter, KeyModifiers::NONE),
             Cmd::Tunnel(_)
@@ -1037,7 +1021,7 @@ pub mod tests {
             Banner::new("Port 5432 is already in use", "pick another"),
         );
         let f = a.tunnel.as_ref().unwrap();
-        assert!(!f.busy && f.err.is_some() && f.step == 2 && a.starting.is_empty());
+        assert!(!f.busy && f.err.is_some() && f.step == 1 && a.starting.is_empty());
 
         assert!(matches!(
             press(&mut a, KeyCode::Enter, KeyModifiers::NONE),

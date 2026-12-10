@@ -25,11 +25,18 @@ pub(super) fn fetch_projects(demo: bool) -> Result<Vec<Project>> {
     backend::fetch_projects()
 }
 
-/// Start a forward on a worker thread: `tunnel::start` blocks until the port answers or 30s pass.
+/// Start a detached forward on a worker thread: `tunnel::start` blocks until the port answers or 30s pass.
+/// The TUI never owns the tunnel process: the child is reaped on its own thread and the tunnel outlives gv.
 pub(super) fn start_tunnel(tx: &Sender<Msg>, f: Forward) {
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let r = backend::tunnel::start(&f.project, &f.vm, f.local, f.remote, f.iap, f.detached)
+        let r = backend::tunnel::start(&f.project, &f.vm, f.local, f.remote, f.iap, true)
+            .map(|(t, mut child)| {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                t
+            })
             .map_err(|e| match e.downcast_ref::<GvError>() {
                 Some(g) => Banner::new(&g.title, &g.hint),
                 None => Banner::from_raw(&format!("{e:#}"), false),
