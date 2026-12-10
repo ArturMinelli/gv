@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+### Fixed
+- `gv tunnel stop` now also stops a forward whose `gcloud` process died but whose `ssh` child lived on and kept the port; `gv tunnel list` reports such a forward as up instead of dead.
+- A failed tunnel start (busy port, IAP not authorized) no longer leaves a `.lock` file behind.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

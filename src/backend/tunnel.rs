@@ -40,7 +40,8 @@ pub struct Tunnel {
     pub remote: u16,
     /// Whether the forward goes through IAP.
     pub iap: bool,
-    /// Pid of the gcloud process, which is also its process group leader.
+    /// Pid of the gcloud process, which is also its process group leader. The group can outlive
+    /// the leader: an ssh child orphaned by a killed gcloud keeps forwarding in it.
     pub pid: u32,
     /// Start time, unix seconds.
     pub started: u64,
@@ -337,7 +338,25 @@ pub fn start(
     }
     let dir = registry_dir()?;
     let _lock = lock(&dir, local)?;
-    let (reg, log) = paths(&dir, local);
+    let res = launch(&dir, project, i, local, remote, iap, detached);
+    if res.is_err() {
+        // a failed start leaves no lock behind; it is still held while the file is removed
+        let _ = fs::remove_file(lock_path(&dir, local));
+    }
+    res
+}
+
+/// The part of [`start`] that runs under the port lock.
+fn launch(
+    dir: &Path,
+    project: &str,
+    i: &Instance,
+    local: u16,
+    remote: u16,
+    iap: bool,
+    detached: bool,
+) -> Result<(Tunnel, Child)> {
+    let (reg, log) = paths(dir, local);
     claim_port(&reg, local, remote)?;
 
     let started = (|| {
@@ -380,13 +399,43 @@ pub fn start(
     Ok((t, child))
 }
 
-/// Whether `t`'s process is still running the forward it was started with. Looks for the exact
-/// forward argument in `/proc/<pid>/cmdline`, so a reused pid does not count; zombies have an
-/// empty cmdline.
+/// Whether the NUL-separated `cmdline` has `want` as a whole argument.
+fn has_arg(cmdline: &[u8], want: &str) -> bool {
+    cmdline.split(|&b| b == 0).any(|a| a == want.as_bytes())
+}
+
+/// The process group id (field 5) of a `/proc/<pid>/stat` line. Fields after the comm are
+/// counted from the last `)`, since comm itself may contain spaces and parens.
+fn pgrp_of_stat(stat: &str) -> Option<u32> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(2)?.parse().ok()
+}
+
+/// Whether a member of process group `pgid` runs `want`. Scans `/proc`, which is only worth it
+/// once the leader is gone; the exact-argument match is checked before the costlier stat read.
+fn group_has_forward(pgid: u32, want: &str) -> bool {
+    let Ok(procs) = fs::read_dir("/proc") else {
+        return false;
+    };
+    procs
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok())
+        .any(|pid| {
+            fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| has_arg(&c, want))
+                && fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .ok()
+                    .and_then(|s| pgrp_of_stat(&s))
+                    == Some(pgid)
+        })
+}
+
+/// Whether `t`'s forward is still running: its leader runs the exact forward argument, or any
+/// member of its process group does (an ssh orphaned by a dead gcloud keeps the port). Exact
+/// arguments mean a reused pid does not count; zombies have an empty cmdline.
 fn is_alive(t: &Tunnel) -> bool {
     let want = forward(t.local, t.remote);
-    fs::read(format!("/proc/{}/cmdline", t.pid))
-        .is_ok_and(|c| c.split(|&b| b == 0).any(|a| a == want.as_bytes()))
+    fs::read(format!("/proc/{}/cmdline", t.pid)).is_ok_and(|c| has_arg(&c, &want))
+        || group_has_forward(t.pid, &want)
 }
 
 /// Every valid registry entry with its liveness, sorted by local port.
@@ -409,7 +458,8 @@ pub fn list() -> Vec<(Tunnel, bool)> {
     v
 }
 
-/// Kill the tunnel on `local` if it is alive, then delete its registry and log files.
+/// Kill the tunnel's process group if it is alive, orphaned forwards included, then delete its
+/// registry and log files.
 ///
 /// # Errors
 /// A [`GvError`] if there is no tunnel on that port.
@@ -496,6 +546,92 @@ mod tests {
         let _ = c.kill();
         let _ = c.wait();
         assert!(!is_alive(&t(5432, 5432)));
+    }
+
+    #[test]
+    fn pgrp_of_stat_reads_the_field_after_comm() {
+        assert_eq!(pgrp_of_stat("1234 (sh) S 1 1234 1234 0 -1"), Some(1234));
+        // comm may hold spaces and parens; only the last ')' ends it
+        assert_eq!(pgrp_of_stat("42 (a ) b) S 7 88 99"), Some(88));
+        assert_eq!(pgrp_of_stat("42 (sh) S 1"), None);
+        assert_eq!(pgrp_of_stat("42 sh S 1 2 3"), None);
+        assert_eq!(pgrp_of_stat(""), None);
+    }
+
+    /// Kills a process group on drop, so a failed test does not leave its processes behind.
+    struct Group(u32);
+
+    impl Drop for Group {
+        fn drop(&mut self) {
+            kill_group(self.0);
+        }
+    }
+
+    #[test]
+    fn is_alive_follows_an_orphaned_forward() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-orphan-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let dir = cache::tunnels_dir().unwrap();
+        let (local, remote) = (40123, 5432);
+        let fwd = forward(local, remote);
+        // the leader forks a child carrying the forward; the leader's own cmdline lacks it
+        let mut leader = std::process::Command::new("sh")
+            .args(["-c", r#"sh -c "sleep 30; :" "$FWD" & wait"#])
+            .env("FWD", &fwd)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = leader.id();
+        let _group = Group(pid);
+        for _ in 0..200 {
+            if group_has_forward(pid, &fwd) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(group_has_forward(pid, &fwd));
+        let t = Tunnel {
+            vm: "web".into(),
+            zone: "us-central1-a".into(),
+            project: "my-proj".into(),
+            local,
+            remote,
+            iap: false,
+            pid,
+            started: 1,
+            detached: true,
+        };
+        assert!(cache::store(&dir.join(format!("{local}.json")), &t));
+        leader.kill().unwrap();
+        leader.wait().unwrap();
+        assert!(is_alive(&t)); // the forward outlives its gcloud leader
+
+        stop(local).unwrap();
+        for _ in 0..200 {
+            if !is_alive(&t) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!is_alive(&t));
+        assert!(list().is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn failed_start_leaves_no_lock_behind() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-busy-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let dir = cache::tunnels_dir().unwrap();
+        let busy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        // claim_port refuses a busy port before gcloud is ever spawned
+        assert!(start("my-proj", &inst(), port, 5432, false, true).is_err());
+        assert!(!lock_path(&dir, port).exists());
+        drop(busy);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
