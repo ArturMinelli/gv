@@ -48,6 +48,15 @@ pub fn bold(c: Color) -> Style {
     bold_as(plain(), c)
 }
 
+/// Selected-row highlight; reversed video under NO_COLOR so the row still stands out.
+pub fn sel() -> Style {
+    if plain() {
+        Style::new().add_modifier(Modifier::REVERSED)
+    } else {
+        Style::new().bg(SEL)
+    }
+}
+
 pub fn hit() -> Style {
     bold(ACCENT)
 }

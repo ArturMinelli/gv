@@ -6,6 +6,7 @@
 //!   `Msg`s. Refresh/prefetch scheduling lives here and in `refresh`.
 //! - `ui`: draws an `&App` onto a `Frame`; read-only, with small pure helpers (`ui::text`) that are unit-tested.
 //! - `connect`: the ssh preflight (dry-run, probe, failure classification) and the terminal handoff to ssh.
+//! - `tunnels`: tunnel popups, registry snapshot and in-flight starts (state and keys, like `app`).
 //! - `theme`, `demo`: palette/styles and canned `--demo` data.
 //!
 //! [`run`] wires these together and returns the chosen action (or `None`) after restoring the terminal.
@@ -15,6 +16,7 @@ mod demo;
 mod event_loop;
 mod refresh;
 mod theme;
+mod tunnels;
 mod ui;
 
 use crate::backend;
@@ -57,9 +59,9 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
     if o.demo {
         app.set_vms(demo_vms(), Duration::from_secs(180), false);
         app.set_projects(demo_projects());
-        app.registry = demo_tunnels();
+        app.tunnels.registry = demo_tunnels();
     } else {
-        app.registry = backend::tunnel::list();
+        app.tunnels.registry = backend::tunnel::list();
         if let Some((v, age)) = project.as_deref().and_then(backend::cached_instances) {
             app.set_vms(v, age, false);
         }

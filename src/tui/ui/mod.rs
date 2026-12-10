@@ -73,9 +73,9 @@ pub fn draw(f: &mut Frame, a: &App) {
     f.render_widget(Paragraph::new(st), status);
     hints::footer(f, a.picker.is_some(), a.iap, foot);
 
-    if let Some(t) = &a.tunnel {
+    if let Some(t) = &a.tunnels.form {
         tunnel::form(f, a, t, area);
-    } else if a.tunnel_list.is_some() {
+    } else if a.tunnels.card.is_some() {
         tunnel::tunnels(f, a, area);
     } else if let Some(p) = &a.picker {
         picker::picker(f, a, p, area);

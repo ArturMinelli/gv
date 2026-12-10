@@ -78,7 +78,10 @@ mod tests {
         assert_eq!(text(hints(&keys, 5)), "↵ ssh");
         // never clips mid-word at 57 cols
         let s = render(&app(), 57, 16);
-        assert!(s.contains("^l tunnels") && s.contains("tab project") && !s.contains("^y c"), "{s}");
+        assert!(
+            s.contains("^l tunnels") && s.contains("tab project") && !s.contains("^y c"),
+            "{s}"
+        );
         assert!(render(&app(), 120, 16).contains("^r reload"));
     }
 }

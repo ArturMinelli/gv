@@ -1,7 +1,8 @@
 //! Non-interactive CLI for agents: JSON on stdout, JSON errors on stderr, no TUI, no tty.
 //!
 //! Commands: `list`, `projects`, `resolve`, `exec`, `cp`, `tunnel`. Exit codes are documented in [`HELP`].
-//! Never prompts, except `tunnel stop VM` on a tty with several tunnels; auth failures exit 5.
+//! Never prompts, except `tunnel stop VM` with several tunnels when stdin and stdout are terminals;
+//! auth failures exit 5. The `tunnel` command lives in [`tunnel`].
 //! User-supplied vm and project names are validated (`[a-z0-9][a-z0-9._-]*`) and `cp` paths
 //! starting with `-` are rejected before gcloud runs.
 //! Side effects: reads/writes the cache, spawns gcloud (ssh/scp for `exec`/`cp`, ssh -L for `tunnel`).
@@ -11,17 +12,17 @@ use crate::{
     search,
 };
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
-    io::{IsTerminal, Write},
     os::unix::process::CommandExt,
     process::{Command, Stdio},
-    sync::atomic::Ordering,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
-use backend::tunnel::INTERRUPT;
+mod tunnel;
+
+use tunnel::TunnelArgs;
 
 /// Help text for the agent commands.
 pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
@@ -35,7 +36,7 @@ pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
   gv cp <src> <dst> [--project P]       scp (recursive); either side may be <vm>:<path>
   gv tunnel [--iap] [--detach] [--json] [--project P] <vm> [LOCAL:]REMOTE
                                         forward localhost:LOCAL to vm:REMOTE. Attached by default:
-                                        stays up until Ctrl-C; --detach returns and leaves it running
+                                        stays up until Ctrl-C; --detach (implied by --json) returns and leaves it running
   gv tunnel list [--json]               forwards gv started: LOCAL REMOTE VM STATE AGE (table on a tty)
   gv tunnel stop PORT|VM|--all [--json] stop the forward on a local port, every forward to a VM, or all
   gv tunnel up <vm> <spec>              same as the start form, for VMs named list or stop
@@ -167,28 +168,6 @@ pub enum Cmd {
         #[command(flatten)]
         t: TunnelArgs,
     },
-}
-
-/// Flags and positionals of `gv tunnel`; see [`tunnel_op`] for how the positionals are read.
-#[derive(Debug, PartialEq, Args)]
-pub struct TunnelArgs {
-    /// `--iap`
-    #[arg(long)]
-    iap: bool,
-    /// `--detach`
-    #[arg(long)]
-    detach: bool,
-    /// `--json`
-    #[arg(long)]
-    json: bool,
-    /// `--all` (with `stop`)
-    #[arg(long)]
-    all: bool,
-    /// `--project`
-    #[arg(long)]
-    project: Option<String>,
-    /// `list`, `stop PORT|VM`, `up VM SPEC` or `VM SPEC`.
-    args: Vec<String>,
 }
 
 /// True if `c` is an agent subcommand name.
@@ -418,245 +397,6 @@ fn out(v: &Value) {
     println!("{v}");
 }
 
-/// What `gv tunnel` was asked to do.
-#[derive(Debug, PartialEq)]
-enum TunnelOp {
-    Start { vm: String, spec: String },
-    List,
-    Stop(Target),
-}
-
-/// Which tunnels `gv tunnel stop` acts on.
-#[derive(Debug, PartialEq)]
-enum Target {
-    Port(u16),
-    Vm(String),
-    All,
-}
-
-/// Read the positionals: `list`, `stop PORT|VM`, `stop --all`, `up VM SPEC` or `VM SPEC`.
-/// `list` and `stop` are reserved as the first word, so a VM with those names needs `up`.
-fn tunnel_op(args: &[String], all: bool) -> Result<TunnelOp, AgentError> {
-    let usage = || {
-        err(
-            2,
-            "usage",
-            "usage: gv tunnel [--iap] [--detach] [--json] <vm> [LOCAL:]REMOTE | list | stop PORT|VM|--all",
-        )
-    };
-    let s: Vec<&str> = args.iter().map(String::as_str).collect();
-    let start = |vm: &str, spec: &str| TunnelOp::Start {
-        vm: vm.into(),
-        spec: spec.into(),
-    };
-    Ok(match s[..] {
-        ["list"] if !all => TunnelOp::List,
-        ["stop"] if all => TunnelOp::Stop(Target::All),
-        ["stop", t] if !all => TunnelOp::Stop(target(t)?),
-        _ if all => return Err(usage()),
-        ["up", vm, spec] => start(vm, spec),
-        [vm, spec] if !matches!(vm, "list" | "stop") => start(vm, spec),
-        _ => return Err(usage()),
-    })
-}
-
-/// `PORT` (a number) or a VM name for `stop`.
-fn target(t: &str) -> Result<Target, AgentError> {
-    match t.parse::<u16>() {
-        Ok(p) => Ok(Target::Port(p)),
-        Err(_) => {
-            check_name(t, "VM name")?;
-            Ok(Target::Vm(t.into()))
-        }
-    }
-}
-
-/// `5s`, `12m`, `3h`, `2d`: the coarsest unit that fits.
-fn age(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86400),
-    }
-}
-
-fn state(alive: bool) -> &'static str {
-    if alive { "up" } else { "dead" }
-}
-
-/// The tunnel as JSON with its `state`.
-fn tunnel_json(t: &backend::tunnel::Tunnel, alive: bool) -> Value {
-    let mut v = json!(t);
-    v["state"] = json!(state(alive));
-    v
-}
-
-/// The status line, e.g. `⇄ localhost:5432 → prod-db:5432 · up (Ctrl-C to stop)`.
-fn status(t: &backend::tunnel::Tunnel, tail: &str) -> String {
-    format!("⇄ {} · up {tail}", t.route())
-}
-
-fn tunnel(a: &TunnelArgs) -> Result<i32, AgentError> {
-    let json = a.json || !std::io::stdout().is_terminal();
-    match tunnel_op(&a.args, a.all)? {
-        TunnelOp::Start { vm, spec } => up(&vm, &spec, a, json),
-        TunnelOp::List => {
-            list(json);
-            Ok(0)
-        }
-        TunnelOp::Stop(t) => stop(t, json),
-    }
-}
-
-/// Start a forward; attached (the default on a tty) waits until Ctrl-C or until gcloud exits.
-fn up(vm: &str, spec: &str, a: &TunnelArgs, json: bool) -> Result<i32, AgentError> {
-    let (local, remote) =
-        backend::tunnel::parse_ports(spec).map_err(|e| err(2, "usage", e.to_string()))?;
-    let p = project_of(a.project.clone())?;
-    auth()?;
-    let i = resolve_vm(&p, vm, true)?;
-    check_name(&i.name, "VM name")?;
-    check_name(&i.zone, "zone")?;
-    running(&i)?;
-
-    let detach = a.detach || json;
-    if !detach {
-        ctrlc::set_handler(|| INTERRUPT.store(true, Ordering::SeqCst))
-            .map_err(|e| err(1, "error", e.to_string()))?;
-    }
-    if std::io::stderr().is_terminal() {
-        eprintln!("connecting…");
-    }
-    let (t, mut child) =
-        backend::tunnel::start(&p, &i, local, remote, a.iap, detach).map_err(lift)?;
-    if json {
-        out(&tunnel_json(&t, true));
-        return Ok(0);
-    }
-    if detach {
-        let tail = format!("(detached; stop with: gv tunnel stop {local})");
-        println!("{}", status(&t, &tail));
-        return Ok(0);
-    }
-    println!("{}", status(&t, "(Ctrl-C to stop)"));
-    loop {
-        if child
-            .try_wait()
-            .map_err(|e| err(1, "error", e.to_string()))?
-            .is_some()
-        {
-            let _ = backend::tunnel::stop(local); // drop the dead registry entry
-            return Err(err(
-                1,
-                "error",
-                format!("tunnel {local} to {} exited", i.name),
-            ));
-        }
-        if INTERRUPT.load(Ordering::SeqCst) {
-            let _ = backend::tunnel::stop(local);
-            println!("stopped");
-            return Ok(0);
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-}
-
-fn list(json: bool) {
-    let v = backend::tunnel::list();
-    if json {
-        out(&json!(
-            v.iter()
-                .map(|(t, alive)| tunnel_json(t, *alive))
-                .collect::<Vec<_>>()
-        ));
-        return;
-    }
-    if v.is_empty() {
-        println!("no tunnels");
-        return;
-    }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    println!("{:<8}{:<8}{:<18}{:<7}AGE", "LOCAL", "REMOTE", "VM", "STATE");
-    for (t, alive) in v {
-        let a = age(now.saturating_sub(t.started));
-        println!(
-            "{:<8}{:<8}{:<18}{:<7}{a}",
-            t.local,
-            t.remote,
-            t.vm,
-            state(alive)
-        );
-    }
-}
-
-/// Stop the matching tunnels. A `stop VM` with several matches asks on a tty, else stops them all.
-fn stop(target: Target, json: bool) -> Result<i32, AgentError> {
-    let mut hits: Vec<_> = backend::tunnel::list()
-        .into_iter()
-        .map(|(t, _)| t)
-        .filter(|t| match &target {
-            Target::Port(p) => t.local == *p,
-            Target::Vm(v) => t.vm == *v,
-            Target::All => true,
-        })
-        .collect();
-    if hits.is_empty() && target != Target::All {
-        let what = match &target {
-            Target::Port(p) => format!("port {p}"),
-            Target::Vm(v) => format!("VM '{v}'"),
-            Target::All => unreachable!(),
-        };
-        return Err(err(3, "not_found", format!("no tunnel on {what}")));
-    }
-    if matches!(target, Target::Vm(_)) && hits.len() > 1 && std::io::stdin().is_terminal() {
-        hits = choose(hits)?;
-    }
-
-    let mut ports = vec![];
-    for t in &hits {
-        backend::tunnel::stop(t.local).map_err(lift)?;
-        ports.push(t.local);
-    }
-    if json {
-        out(&json!({"stopped": ports}));
-    } else if hits.is_empty() {
-        println!("no tunnels");
-    }
-    for t in &hits {
-        if !json {
-            println!("stopped {}", t.route());
-        }
-    }
-    Ok(0)
-}
-
-/// Ask which of several tunnels to stop: a number, or `a` for all.
-fn choose(hits: Vec<backend::tunnel::Tunnel>) -> Result<Vec<backend::tunnel::Tunnel>, AgentError> {
-    for (n, t) in hits.iter().enumerate() {
-        eprintln!("  {}) {}", n + 1, t.route());
-    }
-    eprint!("stop which? [1-{}, a=all]: ", hits.len());
-    let _ = std::io::stderr().flush();
-    let mut line = String::new();
-    std::io::stdin()
-        .read_line(&mut line)
-        .map_err(|e| err(1, "error", e.to_string()))?;
-    match line.trim() {
-        "a" => Ok(hits),
-        n => match n
-            .parse::<usize>()
-            .ok()
-            .filter(|n| (1..=hits.len()).contains(n))
-        {
-            Some(n) => Ok(vec![hits[n - 1].clone()]),
-            None => Err(err(2, "usage", format!("not a choice: '{n}'"))),
-        },
-    }
-}
-
 fn dispatch(c: Cmd) -> Result<i32, AgentError> {
     match c {
         Cmd::List { project, refresh } => out(&json!(vms(&project_of(project)?, refresh)?)),
@@ -684,7 +424,7 @@ fn dispatch(c: Cmd) -> Result<i32, AgentError> {
             cmd,
         } => return exec(&vm, project, timeout, &cmd),
         Cmd::Cp { src, dst, project } => return cp(&src, &dst, project),
-        Cmd::Tunnel { t } => return tunnel(&t),
+        Cmd::Tunnel { t } => return tunnel::run(&t),
     }
     Ok(0)
 }
@@ -812,85 +552,6 @@ mod tests {
         let j = e.json();
         assert_eq!(j["error"], "ambiguous");
         assert_eq!(j["candidates"].as_array().unwrap().len(), 2);
-    }
-
-    #[test]
-    fn tunnel_forms() {
-        let t = |a: &[&str], all| tunnel_op(&s(a), all);
-        let start = |vm: &str, spec: &str| TunnelOp::Start {
-            vm: vm.into(),
-            spec: spec.into(),
-        };
-        assert_eq!(t(&["list"], false).unwrap(), TunnelOp::List);
-        assert_eq!(
-            t(&["stop", "5432"], false).unwrap(),
-            TunnelOp::Stop(Target::Port(5432))
-        );
-        assert_eq!(
-            t(&["stop", "web"], false).unwrap(),
-            TunnelOp::Stop(Target::Vm("web".into()))
-        );
-        assert_eq!(t(&["stop"], true).unwrap(), TunnelOp::Stop(Target::All));
-        assert_eq!(t(&["web", "5432"], false).unwrap(), start("web", "5432"));
-        assert_eq!(
-            t(&["up", "web", "5433:5432"], false).unwrap(),
-            start("web", "5433:5432")
-        );
-        // reserved words need `up`
-        assert_eq!(
-            t(&["up", "list", "5432"], false).unwrap(),
-            start("list", "5432")
-        );
-        assert_eq!(
-            t(&["up", "stop", "5432"], false).unwrap(),
-            start("stop", "5432")
-        );
-        for (a, all) in [
-            (&[][..], false),
-            (&["5432"], false),
-            (&["web"], false),
-            (&["stop"], false),
-            (&["list", "5432"], false),
-            (&["stop", "web", "x"], false),
-            (&["stop", "bad name"], false),
-            (&["list"], true),
-            (&["web", "5432"], true),
-            (&["stop", "web"], true),
-        ] {
-            assert_eq!(t(a, all).unwrap_err().code, 2, "{a:?} {all}");
-        }
-    }
-
-    #[test]
-    fn tunnel_flags_parse() {
-        assert_eq!(
-            parse(&s(&["tunnel", "--iap", "--json", "web", "5432"])).unwrap(),
-            Cmd::Tunnel {
-                t: TunnelArgs {
-                    iap: true,
-                    detach: false,
-                    json: true,
-                    all: false,
-                    project: None,
-                    args: s(&["web", "5432"]),
-                }
-            }
-        );
-        let Cmd::Tunnel { t } = parse(&s(&["tunnel", "stop", "--all"])).unwrap() else {
-            panic!("not a tunnel command");
-        };
-        assert!(t.all && t.args == ["stop"]);
-    }
-
-    #[test]
-    fn age_and_state() {
-        assert_eq!(age(0), "0s");
-        assert_eq!(age(59), "59s");
-        assert_eq!(age(60), "1m");
-        assert_eq!(age(3599), "59m");
-        assert_eq!(age(3600), "1h");
-        assert_eq!(age(86400), "1d");
-        assert_eq!((state(true), state(false)), ("up", "dead"));
     }
 
     #[test]

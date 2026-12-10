@@ -1,8 +1,9 @@
 //! Background data fetching: stale-while-revalidate refresh of VMs and projects on worker threads.
 //!
 //! Results travel back to the event loop as `Msg::Vms` / `Msg::Projects`; this module never draws.
-use super::app::{App, Banner, Forward, Msg};
+use super::app::{App, Banner, Msg};
 use super::demo::{demo_projects, demo_vms};
+use super::tunnels::Forward;
 use crate::backend;
 use crate::model::{GvError, Instance, Project};
 use anyhow::Result;
@@ -26,22 +27,24 @@ pub(super) fn fetch_projects(demo: bool) -> Result<Vec<Project>> {
 }
 
 /// Start a detached forward on a worker thread: `tunnel::start` blocks until the port answers or 30s pass.
-/// The TUI never owns the tunnel process: the child is reaped on its own thread and the tunnel outlives gv.
+/// The tunnel outlives gv; the same thread then reaps the child, so it never lingers as a zombie
+/// (which would still look alive to the registry).
 pub(super) fn start_tunnel(tx: &Sender<Msg>, f: Forward) {
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let r = backend::tunnel::start(&f.project, &f.vm, f.local, f.remote, f.iap, true)
-            .map(|(t, mut child)| {
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                t
-            })
-            .map_err(|e| match e.downcast_ref::<GvError>() {
-                Some(g) => Banner::new(&g.title, &g.hint),
-                None => Banner::from_raw(&format!("{e:#}"), false),
-            });
-        let _ = tx.send(Msg::Tunnel(f.local, r));
+        match backend::tunnel::start(&f.project, &f.vm, f.local, f.remote, f.iap, true) {
+            Ok((t, mut child)) => {
+                let _ = tx.send(Msg::Tunnel(f.local, Ok(t)));
+                let _ = child.wait();
+            }
+            Err(e) => {
+                let b = match e.downcast_ref::<GvError>() {
+                    Some(g) => Banner::new(&g.title, &g.hint),
+                    None => Banner::from_raw(&format!("{e:#}"), false),
+                };
+                let _ = tx.send(Msg::Tunnel(f.local, Err(b)));
+            }
+        }
     });
 }
 

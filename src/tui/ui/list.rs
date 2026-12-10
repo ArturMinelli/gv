@@ -11,6 +11,7 @@ use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Cell, Padding, Paragraph, Row, Table, TableState, Wrap};
+use std::collections::HashMap;
 use std::time::Duration;
 
 /// Table columns appear at these widths.
@@ -106,15 +107,24 @@ pub(super) fn dot(status: &str) -> Span<'static> {
     }
 }
 
-/// `⇄ 5432→5432, 8080→80` (local→remote): the live tunnels on this VM in the current project, if any.
-fn badge(a: &App, vm: &str) -> Option<String> {
-    let ports: Vec<String> = a
+/// VM name to `⇄ 5432→5432, 8080→80` (local→remote): the live tunnels in the current project, once per frame.
+fn badges(a: &App) -> HashMap<&str, String> {
+    let mut ports: HashMap<&str, Vec<String>> = HashMap::new();
+    for (t, _) in a
+        .tunnels
         .registry
         .iter()
-        .filter(|(t, alive)| *alive && t.vm == vm && Some(&t.project) == a.project.as_ref())
-        .map(|(t, _)| format!("{}→{}", t.local, t.remote))
-        .collect();
-    (!ports.is_empty()).then(|| format!("{G_TUN} {}", ports.join(", ")))
+        .filter(|(t, alive)| *alive && Some(&t.project) == a.project.as_ref())
+    {
+        ports
+            .entry(&t.vm)
+            .or_default()
+            .push(format!("{}→{}", t.local, t.remote));
+    }
+    ports
+        .into_iter()
+        .map(|(vm, p)| (vm, format!("{G_TUN} {}", p.join(", "))))
+        .collect()
 }
 
 /// The VM table; empty and loading states are handled here.
@@ -137,15 +147,10 @@ pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
     let cols = 3 + usize::from(zone) * 2 + usize::from(mach);
     // the tunnel badge sits after the name: it takes its width from the name column, or is hidden when that would cut names short
     let fill = (r.width as usize).saturating_sub(4 + others + 2 * (cols - 1));
-    let bw = a
-        .vms
-        .iter()
-        .filter_map(|i| badge(a, &i.name))
-        .map(|b| w(&b) + 2)
-        .max()
-        .unwrap_or(0);
-    let badges = fill >= bw + 12;
-    let namew = (fill - if badges { bw } else { 0 }).max(4);
+    let tags = badges(a);
+    let bw = tags.values().map(|b| w(b) + 2).max().unwrap_or(0);
+    let show = fill >= bw + 12;
+    let namew = (fill - if show { bw } else { 0 }).max(4);
     let dim = fg(DIM);
 
     let cell = |h: &Hit, col: usize, text: &str, st: Style, mw: usize| {
@@ -157,7 +162,7 @@ pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
         let ip = i.ip.as_deref();
 
         let mut name = hl(&i.name, &h.m[0], fg(FG), namew);
-        let tag = if badges { badge(a, &i.name) } else { None };
+        let tag = tags.get(i.name.as_str()).filter(|_| show);
         if let Some(b) = tag {
             name.push(Span::styled(format!("  {b}"), fg(lerp(DIM, ACCENT, 0.5))));
         }
@@ -266,7 +271,7 @@ mod tests {
         let mut a = app();
         let mut web = tun("web-1", 8080);
         web.remote = 80;
-        a.registry = vec![
+        a.tunnels.registry = vec![
             (tun("web-1", 5432), true),
             (web, true),
             (tun("api-prod", 9000), false), // dead: no badge

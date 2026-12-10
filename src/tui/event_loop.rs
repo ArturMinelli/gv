@@ -102,7 +102,7 @@ pub(super) fn event_loop(
                     });
                 }
                 Cmd::Refresh => refresh(app, tx, demo, true, false),
-                Cmd::Tunnel(f) if demo => app.tunnel_fail(
+                Cmd::Tunnel(f) if demo => app.tunnels.fail(
                     f.local,
                     Banner::new("Demo mode", "tunnels are not started in --demo"),
                 ),
@@ -161,18 +161,11 @@ pub(super) fn event_loop(
         // registry snapshot once a second (tunnels started elsewhere appear)
         if !demo && polled.elapsed() >= Duration::from_secs(1) {
             polled = Instant::now();
-            app.registry = backend::tunnel::list();
+            app.tunnels.registry = backend::tunnel::list();
         }
 
         let mut retry = false;
         while let Ok(m) = rx.try_recv() {
-            if let Msg::Tunnel(local, r) = m {
-                match r {
-                    Ok(t) => app.tunnel_up(&t),
-                    Err(b) => app.tunnel_fail(local, b),
-                }
-                continue;
-            }
             if let Msg::Stage(id, s) = m {
                 if let Some(c) = app
                     .connecting

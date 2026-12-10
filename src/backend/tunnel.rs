@@ -5,7 +5,7 @@
 
 use super::{cache, errors, fsutil, gcloud, kill_group, name_ok};
 use crate::model::{GvError, Instance, Usage};
-use anyhow::{Result, bail};
+use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -19,6 +19,7 @@ use std::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(30);
+const POLL: Duration = Duration::from_millis(200);
 /// Set by a Ctrl-C handler; [`start`] then gives up instead of waiting out the 30s.
 pub static INTERRUPT: AtomicBool = AtomicBool::new(false);
 
@@ -145,6 +146,92 @@ fn log_friendly(log: &Path) -> errors::Friendly {
     errors::friendly(&text)
 }
 
+/// Registry and log paths for the tunnel on `local`.
+fn paths(dir: &Path, local: u16) -> (PathBuf, PathBuf) {
+    (
+        dir.join(format!("{local}.json")),
+        dir.join(format!("{local}.log")),
+    )
+}
+
+/// Refuse a port that has a live tunnel or a foreign listener; prune a dead registry entry.
+fn claim_port(reg: &Path, local: u16, remote: u16) -> Result<()> {
+    if load_entry(reg).is_some_and(|t| is_alive(&t)) {
+        return Err(gv_err(
+            &format!("Port {local} already has a tunnel"),
+            "stop it first, or pick another local port",
+        ));
+    }
+    let _ = fs::remove_file(reg);
+
+    // catches busy ports up front, before gcloud spends time on a doomed forward
+    if TcpListener::bind(("127.0.0.1", local)).is_err() {
+        let alt = if local < u16::MAX {
+            local + 1
+        } else {
+            local - 1
+        };
+        return Err(gv_err(
+            &format!("Port {local} is already in use"),
+            &format!("pick another local port, e.g. {alt}:{remote}"),
+        ));
+    }
+    Ok(())
+}
+
+/// Run gcloud in its own process group with stderr going to a fresh private `log`.
+fn spawn(args: &[String], log: &Path) -> Result<Child> {
+    // remove first so a planted symlink is replaced, not followed
+    let _ = fs::remove_file(log);
+    let logf = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(log)?;
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    // shortcut: no setsid, so a detached tunnel keeps gv's session; it survives gv exiting
+    // because the Child is dropped, not killed.
+    gcloud::command(&refs)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(logf))
+        .process_group(0)
+        .spawn()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => {
+                let f = errors::friendly("gcloud: command not found");
+                gv_err(&f.title, &f.hint)
+            }
+            _ => anyhow::anyhow!("could not start gcloud: {e}"),
+        })
+}
+
+/// Poll until `local` accepts connections. Kills the child on timeout or interrupt; a child that
+/// exits on its own is reported from its log.
+fn wait_ready(child: &mut Child, local: u16, log: &Path) -> Result<()> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], local));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        if child.try_wait()?.is_some() {
+            let f = log_friendly(log);
+            return Err(gv_err(&f.title, &f.hint));
+        }
+        if TcpStream::connect_timeout(&addr, POLL).is_ok() {
+            return Ok(());
+        }
+        let interrupted = INTERRUPT.load(Ordering::SeqCst);
+        if interrupted || Instant::now() > deadline {
+            kill_group(child.id());
+            let _ = child.wait();
+            return Err(if interrupted {
+                gv_err("Interrupted", "")
+            } else {
+                gv_err("Tunnel did not come up in 30s", &log_friendly(log).hint)
+            });
+        }
+        thread::sleep(POLL);
+    }
+}
+
 /// Start a forward of `local` to `remote` on `i` and wait until it accepts connections.
 ///
 /// The returned [`Child`] owns the process; dropping it leaves the tunnel running, which is how
@@ -160,84 +247,22 @@ pub fn start(
     iap: bool,
     detached: bool,
 ) -> Result<(Tunnel, Child)> {
-    let dir = registry_dir()?;
-    let reg = dir.join(format!("{local}.json"));
-    let log = dir.join(format!("{local}.log"));
+    let (reg, log) = paths(&registry_dir()?, local);
+    claim_port(&reg, local, remote)?;
 
-    if load_entry(&reg).is_some_and(|t| is_alive(&t)) {
-        return Err(gv_err(
-            &format!("Port {local} already has a tunnel"),
-            "stop it first, or pick another local port",
-        ));
-    }
-    let _ = fs::remove_file(&reg); // dead entry: prune it
-
-    // the bind test catches busy ports up front, before gcloud spends time on a doomed forward
-    if TcpListener::bind(("127.0.0.1", local)).is_err() {
-        let alt = if local < u16::MAX {
-            local + 1
-        } else {
-            local - 1
-        };
-        return Err(gv_err(
-            &format!("Port {local} is already in use"),
-            &format!("pick another local port, e.g. {alt}:{remote}"),
-        ));
-    }
-
-    let args = argv(project, i, local, remote, iap);
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    // remove first so a planted symlink is replaced, not followed
-    let _ = fs::remove_file(&log);
-    let logf = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&log)?;
-    let mut child = match gcloud::command(&refs)
-        .stdout(Stdio::null())
-        .stderr(Stdio::from(logf))
-        .process_group(0)
-        .spawn()
-    {
+    let started = (|| {
+        let mut child = spawn(&argv(project, i, local, remote, iap), &log)?;
+        wait_ready(&mut child, local, &log)?;
+        Ok::<_, anyhow::Error>(child)
+    })();
+    let child = match started {
         Ok(c) => c,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let f = errors::friendly("gcloud: command not found");
-            return Err(gv_err(&f.title, &f.hint));
+        Err(e) => {
+            let _ = fs::remove_file(&log); // only a running tunnel keeps its log
+            return Err(e);
         }
-        Err(e) => bail!("could not start gcloud: {e}"),
     };
 
-    // shortcut: no setsid, so a detached tunnel keeps gv's session; it survives gv exiting
-    // because the Child is dropped, not killed.
-    let addr = SocketAddr::from(([127, 0, 0, 1], local));
-    let start = Instant::now();
-    loop {
-        if child.try_wait()?.is_some() {
-            let f = log_friendly(&log);
-            return Err(gv_err(&f.title, &f.hint));
-        }
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
-            break;
-        }
-        if INTERRUPT.load(Ordering::SeqCst) {
-            kill_group(child.id());
-            let _ = child.wait();
-            let _ = fs::remove_file(&log);
-            return Err(gv_err("Interrupted", ""));
-        }
-        if start.elapsed() > TIMEOUT {
-            kill_group(child.id());
-            let _ = child.wait();
-            let f = log_friendly(&log);
-            return Err(gv_err("Tunnel did not come up in 30s", &f.hint));
-        }
-        thread::sleep(Duration::from_millis(200));
-    }
-
-    let started = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
     let t = Tunnel {
         vm: i.name.clone(),
         zone: i.zone.clone(),
@@ -246,13 +271,17 @@ pub fn start(
         remote,
         iap,
         pid: child.id(),
-        started,
+        started: SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs()),
         detached,
     };
     if !cache::store(&reg, &t) {
         // untracked tunnels can't be stopped later, so don't leave one running
+        let mut child = child;
         kill_group(t.pid);
         let _ = child.wait();
+        let _ = fs::remove_file(&log);
         return Err(gv_err(
             "Could not record the tunnel",
             "check that the gv cache directory is writable",
@@ -261,11 +290,13 @@ pub fn start(
     Ok((t, child))
 }
 
-/// Whether `t`'s process is still running the forward it was started with. Checks the forward
-/// spec in `/proc/<pid>/cmdline`, so a reused pid does not count; zombies have an empty cmdline.
+/// Whether `t`'s process is still running the forward it was started with. Looks for the exact
+/// forward argument in `/proc/<pid>/cmdline`, so a reused pid does not count; zombies have an
+/// empty cmdline.
 fn is_alive(t: &Tunnel) -> bool {
+    let want = forward(t.local, t.remote);
     fs::read(format!("/proc/{}/cmdline", t.pid))
-        .is_ok_and(|c| String::from_utf8_lossy(&c).contains(&forward(t.local, t.remote)))
+        .is_ok_and(|c| c.split(|&b| b == 0).any(|a| a == want.as_bytes()))
 }
 
 /// Every valid registry entry with its liveness, sorted by local port.
@@ -293,14 +324,13 @@ pub fn list() -> Vec<(Tunnel, bool)> {
 /// # Errors
 /// A [`GvError`] if there is no tunnel on that port.
 pub fn stop(local: u16) -> Result<()> {
-    let dir = registry_dir()?;
-    let reg = dir.join(format!("{local}.json"));
+    let (reg, log) = paths(&registry_dir()?, local);
     let t = load_entry(&reg).ok_or_else(|| gv_err(&format!("No tunnel on port {local}"), ""))?;
     if is_alive(&t) {
         kill_group(t.pid);
     }
     let _ = fs::remove_file(&reg);
-    let _ = fs::remove_file(dir.join(format!("{local}.log")));
+    let _ = fs::remove_file(&log);
     Ok(())
 }
 
@@ -331,6 +361,74 @@ mod tests {
             let e = parse_ports(bad).unwrap_err();
             assert!(e.downcast_ref::<Usage>().is_some(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn parse_ports_boundaries() {
+        assert_eq!(parse_ports("1").unwrap(), (1, 1));
+        assert_eq!(parse_ports("1:65535").unwrap(), (1, 65535));
+        assert!(parse_ports("65535:65536").is_err());
+    }
+
+    #[test]
+    fn is_alive_matches_exact_forward() {
+        let mut c = std::process::Command::new("sh")
+            .args(["-c", "sleep 30", "sh", "127.0.0.1:5432:localhost:5432"])
+            .spawn()
+            .unwrap();
+        let pid = c.id();
+        let t = |local, remote| Tunnel {
+            vm: "web".into(),
+            zone: "z".into(),
+            project: "p".into(),
+            local,
+            remote,
+            iap: false,
+            pid,
+            started: 1,
+            detached: true,
+        };
+        // cmdline still shows the parent until the child execs
+        for _ in 0..100 {
+            if is_alive(&t(5432, 5432)) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(is_alive(&t(5432, 5432)));
+        assert!(!is_alive(&t(5432, 543))); // prefix of the real spec
+        assert!(!is_alive(&t(432, 5432)));
+        let _ = c.kill();
+        let _ = c.wait();
+        assert!(!is_alive(&t(5432, 5432)));
+    }
+
+    #[test]
+    fn claim_port_prunes_dead_and_rejects_busy() {
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-tunnel-claim-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let dir = cache::tunnels_dir().unwrap();
+        let busy = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let (reg, _) = paths(&dir, port);
+        let dead = Tunnel {
+            vm: "web".into(),
+            zone: "z".into(),
+            project: "p".into(),
+            local: port,
+            remote: 1,
+            iap: false,
+            pid: u32::MAX,
+            started: 1,
+            detached: true,
+        };
+        assert!(cache::store(&reg, &dead));
+        assert!(claim_port(&reg, port, 1).is_err()); // busy, but the dead entry is pruned first
+        assert!(!reg.exists());
+        drop(busy);
+        assert!(claim_port(&reg, port, 1).is_ok());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

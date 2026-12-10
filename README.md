@@ -193,7 +193,7 @@ connecting…
 ⇄ localhost:5433 → prod-db:5432 · up (Ctrl-C to stop)
 ```
 
-On a terminal the tunnel stays attached until Ctrl-C, or until gcloud exits, which is an error. `--detach` returns at once and leaves it running; stop it later with `gv tunnel stop 5433`. A non-tty stdout implies `--detach --json`. `gv tunnel list` shows the forwards gv started (`up` or `dead`); `gv tunnel stop VM` stops all of a VM's forwards. Only `127.0.0.1` is bound, and the registry lives in the gv cache directory.
+On a terminal the tunnel stays attached until Ctrl-C, or until gcloud exits, which is an error. `--detach` returns at once and leaves it running; stop it later with `gv tunnel stop 5433`. `--json`, or a non-tty stdout, implies `--detach` and prints one JSON line. `gv tunnel stop VM` with several forwards asks which on a terminal and otherwise stops them all. `gv tunnel list` shows the forwards gv started (`up` or `dead`); `gv tunnel stop VM` stops all of a VM's forwards. Only `127.0.0.1` is bound, and the registry lives in the gv cache directory.
 
 ## How connecting works
 
@@ -272,7 +272,8 @@ src/
   main.rs            thin binary: calls gv::cli::main
   lib.rs             crate docs, module list
   cli.rs             argument parsing, dispatch, `gv ssh` / `gv refresh`
-  agent.rs           JSON CLI: list, projects, resolve, exec, cp, tunnel
+  agent.rs           JSON CLI: list, projects, resolve, exec, cp
+  agent/tunnel.rs    `gv tunnel`: start (attached/detached), list, stop
   model.rs           plain data types (Project, Instance, Action, GvError)
   backend/
     gcloud.rs        gcloud calls, active project, secret env, hardened Command
