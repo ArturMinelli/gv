@@ -2,7 +2,7 @@
 //!
 //! Commands: `list`, `projects`, `resolve`, `exec`, `cp`, `tunnel`. Exit codes are documented in [`HELP`].
 //! Never prompts, except `tunnel stop VM` with several tunnels when stdin and stdout are terminals;
-//! auth failures exit 5. The `tunnel` command lives in [`tunnel`].
+//! auth failures exit 5. The `tunnel` command lives in the private `tunnel` submodule.
 //! User-supplied vm and project names are validated (`[a-z0-9][a-z0-9._-]*`) and `cp` paths
 //! starting with `-` are rejected before gcloud runs.
 //! Side effects: reads/writes the cache, spawns gcloud (ssh/scp for `exec`/`cp`, ssh -L for `tunnel`).
