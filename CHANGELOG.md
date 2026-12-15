@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
+- Auto-detect the cloud from the installed CLI (an AWS-only machine no longer defaults to Google), `gv use [gcp|aws|auto]` to view or save the choice, `^g` in the TUI to switch live, the cloud name in the header, and install instructions when no CLI is found.
 - `GV_PROVIDER` env var selects the cloud provider (default `gcp`; an unknown value is rejected with a usage error).
 - Added AWS provider (listing and auth only, `GV_PROVIDER=aws`).
 

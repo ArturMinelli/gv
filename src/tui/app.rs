@@ -184,6 +184,8 @@ pub enum Cmd {
     Act(Action, Instance),
     Refresh,
     Switch(String),
+    /// ^g: move to the next installed cloud
+    Cloud,
     Copy(String),
     /// user pressed Esc while connecting: the event loop kills the preflight
     Cancel,
@@ -452,6 +454,7 @@ impl App {
                 self.vms_busy = true;
                 Cmd::Refresh
             }
+            KeyCode::Char('g') if ctrl => Cmd::Cloud,
             KeyCode::Char('o') if ctrl => self.open_tunnel(),
             KeyCode::Char('l') if ctrl => {
                 self.tunnels.card = Some(0);

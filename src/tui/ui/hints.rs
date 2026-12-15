@@ -37,6 +37,7 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
         "ssh".into()
     };
     // priority order: the tail is what gets dropped on narrow terminals
+    let other = crate::backend::provider::next().map(|p| p.labels().cloud_abbr);
     let keys: &[(&str, &str)] = if picker {
         &[("↵", "select"), ("↑↓", "move"), ("esc", "back")]
     } else {
@@ -48,11 +49,17 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
             ("tab", l.scope),
             ("^y", "copy ip"),
             ("^r", "reload"),
+            ("^g", other.unwrap_or("")),
             ("esc", "quit"),
         ]
     };
+    let keys: Vec<_> = keys
+        .iter()
+        .copied()
+        .filter(|k| k.0 != "^g" || other.is_some())
+        .collect();
 
-    f.render_widget(Paragraph::new(hints(keys, r.width as usize)), r);
+    f.render_widget(Paragraph::new(hints(&keys, r.width as usize)), r);
 }
 
 #[cfg(test)]

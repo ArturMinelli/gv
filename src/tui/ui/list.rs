@@ -46,7 +46,7 @@ pub(super) fn header(f: &mut Frame, a: &App, r: Rect) {
 
     let left = Line::from(vec![
         Span::styled("gv", hit()),
-        Span::styled("  ", fg(DIM)),
+        Span::styled(format!(" {}  ", l.cloud_abbr), fg(DIM)),
         Span::styled(proj, fg(FG)),
         Span::styled(format!("   {shown} VMs · "), fg(DIM)),
         Span::styled(format!("{G_RUN} {run} running"), bold(RUN)),

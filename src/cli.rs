@@ -26,6 +26,7 @@ usage:
   gv project         open on the {scope} picker
   gv ssh [--iap] [query]  pre-filtered picker; a single match connects at once
                      --iap tunnels through {long}
+  gv use [gcp|aws|auto]  show or switch the cloud (auto = whichever CLI is installed)
   gv refresh         refetch projects + instances into the cache
   gv skill install [--dir D]  install the agent skill (default ~/.claude/skills)
   gv skill print     print the agent skill (SKILL.md) to stdout
@@ -35,7 +36,7 @@ usage:
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
 
 keys: enter ssh | ctrl-t ssh via {transport} | ctrl-o tunnel | ctrl-l tunnels
-      tab {scope} | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit"
+      ctrl-g switch cloud | tab {scope} | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit"
     )
 }
 
@@ -77,6 +78,41 @@ fn refresh() -> Result<()> {
         vms.len()
     );
 
+    Ok(())
+}
+
+/// `gv use [id|auto]`: list the clouds with what gv found, or save the choice.
+fn use_cloud(arg: Option<&str>) -> Result<()> {
+    use backend::provider::{active, all, forced, get, save};
+    if let Some(a) = arg {
+        let id = if a == "auto" { "" } else { a };
+        if !id.is_empty() && get(id).is_none() {
+            let ids: Vec<_> = all().iter().map(|p| p.id()).collect();
+            anyhow::bail!(Usage(format!(
+                "unknown cloud {a:?}; valid: {}, auto",
+                ids.join(", ")
+            )));
+        }
+        save(id);
+    }
+    let cur = active()?.id();
+    for p in all() {
+        let l = p.labels();
+        let state = if p.installed() {
+            format!("{} found", l.cli)
+        } else {
+            format!("{} not found, install: {}", l.cli, l.install_url)
+        };
+        let mark = if p.id() == cur { "●" } else { "○" };
+        println!("{mark} {:<4}{:<22}{state}", p.id(), l.cloud);
+    }
+    if let Some(f) = forced() {
+        println!("\nGV_PROVIDER={f} is set and wins over this choice; unset it to switch.");
+    } else if arg.is_none() {
+        println!(
+            "\nswitch with `gv use <id>` (or ctrl-g inside gv); `gv use auto` follows what is installed"
+        );
+    }
     Ok(())
 }
 
@@ -123,6 +159,8 @@ enum Cmd {
     Project,
     /// refetch projects + instances into the cache
     Refresh,
+    /// show the clouds gv found, or switch to one (gcp, aws or auto)
+    Use { cloud: Option<String> },
     /// pre-filtered picker; a single match connects at once
     Ssh {
         /// tunnel through Identity-Aware Proxy
@@ -166,8 +204,9 @@ fn run(args: Vec<String>) -> Result<i32> {
         Err(e) => e.exit(),
     };
     let demo = cli.demo;
-    if !demo && !matches!(cli.cmd, Some(Cmd::Help | Cmd::Skill(_))) {
+    if !demo && !matches!(cli.cmd, Some(Cmd::Help | Cmd::Skill(_) | Cmd::Use { .. })) {
         backend::active()?; // an unknown GV_PROVIDER is a usage error, not a confusing downstream one
+        backend::provider::ready()?; // missing CLI: say how to install it instead of a spawn error
     }
 
     let mut opts = tui::Opts {
@@ -184,6 +223,7 @@ fn run(args: Vec<String>) -> Result<i32> {
             return Ok(0);
         }
         Some(Cmd::Refresh) => return refresh().map(|_| 0),
+        Some(Cmd::Use { cloud }) => return use_cloud(cloud.as_deref()).map(|_| 0),
         Some(Cmd::Skill(SkillCmd::Print)) => {
             print!("{}", skill::SKILL);
             return Ok(0);

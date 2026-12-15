@@ -47,14 +47,18 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 ## Providers
 
 - **GCP** via `gcloud` (the default) is full-featured: listing, the picker, ssh (direct and IAP), `exec`, `cp`, and tunnels.
-- **AWS** via the AWS CLI v2 is listing and auth only for now. `gv list`, `gv projects` and the picker work; `ssh`, `exec`, `cp` and `tunnel` print a "not supported yet" error. Select it with `GV_PROVIDER=aws`. An AWS "project" is a profile (`aws configure list-profiles`); the region comes from the profile or `AWS_REGION`. Sign in with `aws sso login`. Agent commands never reauth on their own. It is verified only against fixtures, not a real AWS account yet.
+- **AWS** via the AWS CLI v2 is listing and auth only for now. `gv list`, `gv projects` and the picker work; `ssh`, `exec`, `cp` and `tunnel` print a "not supported yet" error. Select it with `gv use aws` (or ^g in the picker). An AWS "project" is a profile (`aws configure list-profiles`); the region comes from the profile or `AWS_REGION`. Sign in with `aws sso login`. Agent commands never reauth on their own. It is verified only against fixtures, not a real AWS account yet.
 - Not supported yet for AWS: credentials from env vars alone with no profile, and listing more than one region.
 
-The provider is picked by the `GV_PROVIDER` env var (default `gcp`; an unknown value is rejected with a usage error). To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
+### Getting started
+
+Install `gcloud`, the `aws` CLI, or both; gv uses whichever it finds, so an AWS-only machine never sees Google. With both installed it starts on Google Cloud and shows `^g AWS` in the footer to switch. `gv use` lists the clouds and what it found, `gv use aws` / `gv use gcp` saves your pick, and `gv use auto` goes back to detecting. With neither CLI, gv tells you where to install one (`gv --demo` works without any). Each cloud keeps its own cache, so switching never mixes projects.
+
+Precedence: `GV_PROVIDER` env var (an unknown value is rejected with a usage error), then the saved pick, then detection. To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
 
 ## Requirements
 
-- `gcloud` (Google Cloud CLI), installed and authenticated (`gcloud auth login`).
+- `gcloud` (Google Cloud CLI, `gcloud auth login`) and/or the AWS CLI v2 (`aws sso login`); at least one.
 - OpenSSH `ssh` (and `scp` for `gv cp`).
 - Linux or another Unix (uses unix APIs via `rustix`; CI runs on Linux only).
 - Rust 1.88 or newer, only if building from source.

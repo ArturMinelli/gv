@@ -7,7 +7,7 @@ use super::connect::{
     argv_key, fail_banner, kill_preflight, prefetch, preflight, run_session, run_ssh, ssh_command,
     tail_detail,
 };
-use super::refresh::{refresh, start_tunnel};
+use super::refresh::{paint_cache, refresh, start_tunnel};
 use super::{Pick, restore, ui};
 use crate::backend;
 use crate::backend::provider::is_auth;
@@ -110,6 +110,33 @@ pub(super) fn event_loop(
                 Cmd::StopTunnel(local) => {
                     if !demo {
                         let _ = backend::tunnel::stop(local);
+                    }
+                }
+                Cmd::Cloud => {
+                    use backend::provider::{forced, labels, next, save};
+                    match (demo, forced(), next()) {
+                        (true, ..) => app.note = Some("✕ Demo mode has one cloud".into()),
+                        (_, Some(_), _) => {
+                            app.note = Some("✕ GV_PROVIDER is set; unset it to switch".into())
+                        }
+                        (_, _, None) => {
+                            app.note = Some(format!(
+                                "✕ Only {} is installed; add the aws or gcloud CLI to switch",
+                                labels().cloud
+                            ))
+                        }
+                        (_, _, Some(p)) => {
+                            save(p.id());
+                            let (reg, iap) = (std::mem::take(&mut app.tunnels.registry), app.iap);
+                            *app = App::new(backend::start_project(), "");
+                            (app.tunnels.registry, app.iap) = (reg, iap);
+                            paint_cache(app);
+                            if app.project.is_none() {
+                                app.open_picker();
+                            }
+                            refresh(app, tx, false, true, false);
+                            app.note = Some(format!("✓ Now using {}", p.labels().cloud));
+                        }
                     }
                 }
                 Cmd::Switch(id) => {

@@ -181,6 +181,18 @@ pub fn store_last_project(id: &str) {
         store(&d.join("last-project.json"), id);
     }
 }
+/// The cloud chosen with `gv use` or `^g` (`provider.json` at the cache root, shared by all clouds).
+pub fn saved_provider() -> Option<String> {
+    load::<String>(&dir()?.join("provider.json"))
+        .map(|(p, _)| p)
+        .filter(|p| provider::get(p).is_some())
+}
+/// Remember `id` as the cloud to use (`""` = auto-detect); best-effort.
+pub fn store_provider(id: &str) {
+    if let (Some(d), true) = (dir(), id.is_empty() || provider::get(id).is_some()) {
+        store(&d.join("provider.json"), id);
+    }
+}
 /// Where to start: the last project used in gv, else gcloud's active project.
 pub fn start_project() -> Option<String> {
     last_project().or_else(crate::backend::current_project)
@@ -270,6 +282,13 @@ mod tests {
         }];
         store_projects(&p);
         assert_eq!(cached_projects().unwrap().0, p);
+        assert!(saved_provider().is_none());
+        store_provider("nope"); // unknown ids are never stored
+        assert!(saved_provider().is_none());
+        store_provider("aws");
+        assert_eq!(saved_provider().as_deref(), Some("aws"));
+        store_provider(""); // back to auto-detect
+        assert!(saved_provider().is_none());
         assert!(last_project().is_none());
         store_last_project("../bad"); // invalid names are never stored
         assert!(last_project().is_none());

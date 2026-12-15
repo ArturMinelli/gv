@@ -57,6 +57,7 @@ static LABELS: Labels = Labels {
     transport_desc: "Connect without opening ssh to the internet",
     cli: "aws",
     transport_long: "Session Manager",
+    install_url: "https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html",
     set_scope_cmd: "export AWS_PROFILE=NAME",
 };
 

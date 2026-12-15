@@ -338,6 +338,7 @@ static LABELS: Labels = Labels {
     transport_desc: "For VMs without a public IP",
     cli: "gcloud",
     transport_long: "Identity-Aware Proxy",
+    install_url: "https://cloud.google.com/sdk/docs/install",
     set_scope_cmd: "gcloud config set project ID",
 };
 

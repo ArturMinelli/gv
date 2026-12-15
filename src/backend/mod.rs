@@ -34,8 +34,8 @@ pub use proc::{CANCELLED, capture, kill_group};
 // cache
 pub use cache::{
     cached_argv, cached_instances, cached_projects, drop_argv, last_project, mark_skill_hint,
-    skill_hint_version, start_project, store_argv, store_instances, store_last_project,
-    store_projects,
+    saved_provider, skill_hint_version, start_project, store_argv, store_instances,
+    store_last_project, store_projects, store_provider,
 };
 // cloud calls, forwarded to the active provider
 pub use gcloud::secret_file_warning;

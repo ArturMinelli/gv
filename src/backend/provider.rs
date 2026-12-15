@@ -1,5 +1,6 @@
 //! The cloud behind gv. Each provider is a unit struct registered in [`all`]; [`active`] picks
-//! one by the `GV_PROVIDER` env var (default `gcp`).
+//! one: the `GV_PROVIDER` env var, else the choice saved by `gv use` / `^g`, else the first
+//! provider whose CLI is installed (`gcp` when none is).
 use crate::backend::aws::Aws;
 use crate::backend::errors::Friendly;
 use crate::backend::gcloud::Gcp;
@@ -30,6 +31,8 @@ pub struct Labels {
     pub cli: &'static str,
     /// Full name of [`Labels::transport`], e.g. `Identity-Aware Proxy`.
     pub transport_long: &'static str,
+    /// Where to install [`Labels::cli`].
+    pub install_url: &'static str,
     /// Command that sets the default scope, e.g. `gcloud config set project ID`.
     pub set_scope_cmd: &'static str,
 }
@@ -40,6 +43,10 @@ pub trait Provider: Sync {
     fn id(&self) -> &'static str;
     /// UI wording for this provider.
     fn labels(&self) -> &'static Labels;
+    /// True when this provider's CLI is on `PATH` (what auto-detect looks at).
+    fn installed(&self) -> bool {
+        on_path(self.labels().cli)
+    }
     /// Lists the projects the user can see.
     fn projects(&self) -> Result<Vec<Project>>;
     /// Lists the instances in `project`.
@@ -147,20 +154,80 @@ pub fn get(id: &str) -> Option<&'static dyn Provider> {
     all().iter().copied().find(|p| p.id() == id)
 }
 
-/// The provider named by `GV_PROVIDER` (default `gcp`); an unknown id is a [`Usage`] error.
-pub fn active() -> Result<&'static dyn Provider> {
-    let id = std::env::var("GV_PROVIDER")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "gcp".into());
-    get(&id).ok_or_else(|| {
-        let ids: Vec<_> = all().iter().map(|p| p.id()).collect();
-        Usage(format!(
-            "unknown provider {id:?} in GV_PROVIDER; valid: {}",
-            ids.join(", ")
-        ))
-        .into()
+/// True when an executable file named `bin` is in a `PATH` directory.
+fn on_path(bin: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|d| {
+        std::fs::metadata(d.join(bin))
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
+}
+
+/// Providers whose CLI is installed, in registry order.
+pub fn installed() -> Vec<&'static dyn Provider> {
+    all().iter().copied().filter(|p| p.installed()).collect()
+}
+
+/// The provider `GV_PROVIDER` forces, if it is set.
+pub fn forced() -> Option<String> {
+    std::env::var("GV_PROVIDER").ok().filter(|s| !s.is_empty())
+}
+
+/// The provider to use: `GV_PROVIDER` (unknown id is a [`Usage`] error), else the saved choice,
+/// else the first installed provider, else `gcp`.
+pub fn active() -> Result<&'static dyn Provider> {
+    if let Some(id) = forced() {
+        return get(&id).ok_or_else(|| {
+            let ids: Vec<_> = all().iter().map(|p| p.id()).collect();
+            Usage(format!(
+                "unknown provider {id:?} in GV_PROVIDER; valid: {}",
+                ids.join(", ")
+            ))
+            .into()
+        });
+    }
+    Ok(saved()
+        .and_then(|id| get(&id))
+        .or_else(|| installed().first().copied())
+        .unwrap_or(all()[0]))
+}
+
+/// The provider a switch from the active one lands on: the next installed one, wrapping.
+pub fn next() -> Option<&'static dyn Provider> {
+    let cur = current().id();
+    let v = installed();
+    let at = v.iter().position(|p| p.id() == cur);
+    v.get(at.map_or(0, |i| i + 1) % v.len().max(1))
+        .copied()
+        .filter(|p| p.id() != cur)
+}
+
+/// Remembers `id` (a registered id, or `""` for auto-detect) across runs.
+pub fn save(id: &str) {
+    super::cache::store_provider(id);
+}
+
+fn saved() -> Option<String> {
+    super::cache::saved_provider()
+}
+
+/// `Err` with install and sign-in help when the active provider's CLI is missing.
+pub fn ready() -> Result<(), Usage> {
+    let Ok(p) = active() else { return Ok(()) };
+    if p.installed() {
+        return Ok(());
+    }
+    let l = p.labels();
+    let mut m = format!(
+        "{} needs the `{}` CLI and it is not installed.\n  install: {}",
+        l.cloud, l.cli, l.install_url
+    );
+    for o in all().iter().filter(|o| o.installed()) {
+        m += &format!("\n  or use {}: gv use {}", o.labels().cloud, o.id());
+    }
+    m += "\n  just looking around? try `gv --demo`";
+    Err(Usage(m))
 }
 
 /// The active provider, or the first registered one when `GV_PROVIDER` is unknown (UI wording only;
@@ -205,6 +272,12 @@ mod tests {
         assert_eq!(get("aws").map(|p| p.id()), Some("aws"));
         assert_eq!(all()[0].id(), "gcp"); // gcp stays the default
         assert!(get("nope").is_none());
+    }
+
+    #[test]
+    fn on_path_finds_executables_only() {
+        assert!(on_path("sh"));
+        assert!(!on_path("gv-no-such-binary"));
     }
 
     #[test]

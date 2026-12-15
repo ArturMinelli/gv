@@ -26,6 +26,16 @@ pub(super) fn fetch_projects(demo: bool) -> Result<Vec<Project>> {
     backend::fetch_projects()
 }
 
+/// Instant paint from the cache: the app's project's VMs and the project list.
+pub(super) fn paint_cache(app: &mut App) {
+    if let Some((v, age)) = app.project.as_deref().and_then(backend::cached_instances) {
+        app.set_vms(v, age, false);
+    }
+    if let Some((p, _)) = backend::cached_projects() {
+        app.set_projects(p);
+    }
+}
+
 /// Start a detached forward on a worker thread: `tunnel::start` blocks until the port answers or 30s pass.
 /// The tunnel outlives gv; the same thread then reaps the child, so it never lingers as a zombie
 /// (which would still look alive to the registry).

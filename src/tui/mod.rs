@@ -64,13 +64,18 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
         app.tunnels.registry = demo_tunnels();
     } else {
         app.tunnels.registry = backend::tunnel::list();
-        if let Some((v, age)) = project.as_deref().and_then(backend::cached_instances) {
-            app.set_vms(v, age, false);
-        }
-        if let Some((p, _)) = backend::cached_projects() {
-            app.set_projects(p);
-        }
-        app.note = skill::hint().map(|h| format!("{} {h}", theme::G_INFO));
+        refresh::paint_cache(&mut app);
+        let both = backend::provider::installed().len() > 1 && backend::saved_provider().is_none();
+        app.note = skill::hint()
+            .or_else(|| {
+                both.then(|| {
+                    format!(
+                        "using {}; ^g switches cloud",
+                        backend::provider::labels().cloud
+                    )
+                })
+            })
+            .map(|h| format!("{} {h}", theme::G_INFO));
     }
 
     if app.project.is_none() || o.picker {
