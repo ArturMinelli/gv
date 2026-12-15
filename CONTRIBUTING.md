@@ -36,7 +36,7 @@ Layers, bottom to top; each depends only on the ones below it:
 
 - A key in the TUI: handle it in `App::key` (`tui/app.rs`), return a `Cmd`, execute the `Cmd` in `event_loop.rs` if it needs I/O, add it to the hint list in `ui/hints.rs` (or `connecting.rs` `footer_keys`), update the README keybinding table and the `HELP` text in `cli.rs`. Add a key test in `app.rs`.
 - A screen: add state to `App`, a `ui/<name>.rs` draw function dispatched from `ui/mod.rs`, and key handling in `App::key`. Add a render test using the `render` helper (a `TestBackend` that returns the frame as text), including a narrow size.
-- A CLI command: extend `agent::is_agent`, `Cmd` and the parser in `agent.rs`, update `agent::HELP` (the test in `cli.rs` checks that every command is in the help), keep the JSON-on-stdout / JSON-error-on-stderr contract and document exit codes.
+- A CLI command: extend `agent::is_agent`, `Cmd` and the parser in `agent.rs`, update `agent::help` (the test in `cli.rs` checks that every command is in the help), keep the JSON-on-stdout / JSON-error-on-stderr contract and document exit codes.
 - An error mapping: add a branch to `friendly` in `backend/errors.rs` (and, for ssh failures in the connect flow, `tui/connect/failure.rs`) with a test using a representative stderr snippet. Order matters: more specific matches go first.
 
 ## Adding a provider

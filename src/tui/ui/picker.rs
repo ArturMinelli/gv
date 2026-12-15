@@ -55,7 +55,7 @@ pub(super) fn picker(f: &mut Frame, a: &App, p: &List, area: Rect) {
         let msg = match (a.projects.is_empty(), a.projects_busy) {
             (true, true) => format!("{} loading {plural}…", spin(a)),
             (true, false) => format!("No {plural} found  (run `{}`)", l.auth_cmd),
-            _ => format!("No projects match \"{}\"  (^u clears)", p.q),
+            _ => format!("No {plural} match \"{}\"  (^u clears)", p.q),
         };
         let para = Paragraph::new(msg)
             .style(fg(DIM))

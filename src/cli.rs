@@ -166,6 +166,9 @@ fn run(args: Vec<String>) -> Result<i32> {
         Err(e) => e.exit(),
     };
     let demo = cli.demo;
+    if !demo && !matches!(cli.cmd, Some(Cmd::Help | Cmd::Skill(_))) {
+        backend::active()?; // an unknown GV_PROVIDER is a usage error, not a confusing downstream one
+    }
 
     let mut opts = tui::Opts {
         picker: false,

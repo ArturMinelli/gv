@@ -163,8 +163,8 @@ pub fn active() -> Result<&'static dyn Provider> {
     })
 }
 
-/// The active provider, or the first registered one when `GV_PROVIDER` is unknown (UI fallback only;
-/// the CLI rejects an unknown provider before any command runs).
+/// The active provider, or the first registered one when `GV_PROVIDER` is unknown (UI wording only;
+/// `gv` and the agent commands reject an unknown provider up front).
 pub fn current() -> &'static dyn Provider {
     active().unwrap_or_else(|_| all()[0])
 }

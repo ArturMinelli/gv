@@ -50,7 +50,7 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 - **AWS** via the AWS CLI v2 is listing and auth only for now. `gv list`, `gv projects` and the picker work; `ssh`, `exec`, `cp` and `tunnel` print a "not supported yet" error. Select it with `GV_PROVIDER=aws`. An AWS "project" is a profile (`aws configure list-profiles`); the region comes from the profile or `AWS_REGION`. Sign in with `aws sso login`. Agent commands never reauth on their own. It is verified only against fixtures, not a real AWS account yet.
 - Not supported yet for AWS: credentials from env vars alone with no profile, and listing more than one region.
 
-The provider is picked by the `GV_PROVIDER` env var (default `gcp`; an unknown value currently falls back to the first registered provider). To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
+The provider is picked by the `GV_PROVIDER` env var (default `gcp`; an unknown value is rejected with a usage error). To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
 
 ## Requirements
 

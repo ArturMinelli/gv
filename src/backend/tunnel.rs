@@ -411,6 +411,9 @@ fn is_alive(t: &Tunnel) -> bool {
         return false; // unknown provider: its forward can't be told apart from a reused pid
     };
     let want = prov.tunnel_marker(t.local, t.remote);
+    if want.is_empty() {
+        return false; // a provider with no marker would match every process (`has_arg` sees an empty last arg)
+    }
     fs::read(format!("/proc/{}/cmdline", t.pid)).is_ok_and(|c| has_arg(&c, &want))
         || group_has_forward(t.pid, &want)
 }

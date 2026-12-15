@@ -51,7 +51,7 @@ static LABELS: Labels = Labels {
     cloud_abbr: "AWS",
     scope: "profile",
     scope_plural: "profiles",
-    region_col: "REGION",
+    region_col: "AZ",
     auth_cmd: "aws sso login",
     transport: "SSM",
     transport_desc: "Connect without opening ssh to the internet",
@@ -268,7 +268,8 @@ fn current_project() -> Option<String> {
 /// Checks that `aws` has usable credentials for the current or last profile. With `interactive` on a
 /// tty and an expired SSO session, it runs `aws sso login --profile P` first.
 fn ensure_auth(interactive: bool) -> Result<()> {
-    let profile = current_project().or_else(crate::backend::last_project);
+    // same order the TUI uses to pick its project, so a login renews the profile being listed
+    let profile = crate::backend::start_project();
     let mut args = vec!["sts", "get-caller-identity"];
     if let Some(p) = profile.as_deref() {
         args.extend(["--profile", p]);

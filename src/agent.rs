@@ -440,7 +440,10 @@ fn dispatch(c: Cmd) -> Result<i32, AgentError> {
 
 /// Entry point; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
-    match parse(args).and_then(dispatch) {
+    let known = backend::active()
+        .map(|_| ())
+        .map_err(|e| err(2, "usage", format!("{e:#}")));
+    match known.and_then(|_| parse(args)).and_then(dispatch) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{}", e.json());

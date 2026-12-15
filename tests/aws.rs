@@ -304,7 +304,7 @@ fn aws_never_calls_gcloud() {
 }
 
 #[test]
-fn unknown_provider_pinned() {
+fn unknown_provider_is_rejected() {
     let sb = Sandbox::new("unknown");
     sb.aws("");
     sb.gcloud();
@@ -315,10 +315,8 @@ fn unknown_provider_pinned() {
         .output()
         .unwrap();
     let stderr = text(&out.stderr);
-    // pinned current behaviour: the name check runs against the (missing) provider, so the
-    // project is reported as invalid with exit 2; the real reason is only in the code path, not here
     assert_eq!(out.status.code(), Some(2), "stderr: {stderr}");
     assert!(stderr.contains(r#""error":"usage""#), "{stderr}");
-    assert!(stderr.contains("invalid project 'dev'"), "{stderr}");
+    assert!(stderr.contains("unknown provider"), "{stderr}");
     assert!(!sb.marker().exists());
 }

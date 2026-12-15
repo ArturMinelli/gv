@@ -125,9 +125,10 @@ fn inst_file(project: &str) -> Option<PathBuf> {
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_.".contains(c) {
-                c
+                c.to_string()
             } else {
-                '_'
+                // hex, not `_`: AWS profiles `a@b` and `a+b` must not share one cache file
+                format!("~{:02x}", c as u32)
             }
         })
         .collect();
@@ -296,7 +297,7 @@ mod tests {
         ] {
             w600(&d.join("gv").join("projects.json"), bad);
             assert!(cached_projects().is_none());
-            w600(&d.join("gv").join("instances-proj_x.json"), bad);
+            w600(&d.join("gv").join("instances-proj~2fx.json"), bad);
             assert!(cached_instances("proj/x").is_none());
         }
         store_projects(&p);
