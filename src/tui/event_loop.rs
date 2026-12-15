@@ -10,7 +10,7 @@ use super::connect::{
 use super::refresh::{refresh, start_tunnel};
 use super::{Pick, restore, ui};
 use crate::backend;
-use crate::backend::errors::is_auth;
+use crate::backend::provider::is_auth;
 use crate::model::Action;
 use anyhow::Result;
 use crossterm::event::{self, Event};

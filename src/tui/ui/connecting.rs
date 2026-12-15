@@ -5,6 +5,7 @@
 use super::hints::hints;
 use super::text::{trunc, w, wrap};
 use super::{SPIN, card};
+use crate::backend::provider::labels;
 use crate::model::Action;
 use crate::tui::app::{App, Connecting, Stage};
 use crate::tui::theme::*;
@@ -17,16 +18,13 @@ use ratatui::widgets::Paragraph;
 /// The route animation needs this much room.
 const FULL_W: usize = 36;
 const FULL_H: usize = 14;
-const SLOW_WARN: &str = "Taking unusually long: check your network, VPN or IAP permissions";
-const SLOW_NOTE: &str = "Still trying: slow networks or IAP can take a while";
-
 const DOTS: [&str; 4] = ["", ".", "..", "..."];
 
 /// Honest label of what is really running.
 pub(super) fn label(stage: Stage, action: Action, ip: Option<&str>) -> String {
     match (stage, action) {
         (Stage::Preparing, _) => "Preparing connection".into(),
-        (Stage::Connecting, Action::SshIap) => "Opening IAP tunnel".into(),
+        (Stage::Connecting, Action::SshIap) => format!("Opening {} tunnel", labels().transport),
         (Stage::Connecting, _) => format!("Connecting to {}", ip.unwrap_or("the instance")),
         (Stage::Diagnosing, _) => "Finding out why…".into(),
         (Stage::Opening, _) => "Opening session".into(),
@@ -55,7 +53,12 @@ pub(super) fn route(vm: &str, iap: bool, secs: f32, tick: usize, width: usize) -
     let vm = short_vm(vm, width);
     let (l, r) = ("you ●", format!("◉ {vm}"));
     let n = width.saturating_sub(w(l) + w(&r) + 2).clamp(8, 40);
-    let mid = if iap { Some((n / 2, " IAP ")) } else { None };
+    let tr = format!(" {} ", labels().transport);
+    let mid = if iap {
+        Some((n / 2, tr.as_str()))
+    } else {
+        None
+    };
     let head = tick * 2 / 3;
     let mut sp = vec![Span::styled(l, fg(ACCENT)), Span::raw(" ")];
     let mut i = 0;
@@ -129,25 +132,25 @@ pub(super) fn done_route(vm: &str, width: usize) -> Line<'static> {
 }
 
 /// Key hints under the group; empty once connected (nothing to cancel). `^t` only for a failed direct ssh.
-pub(super) fn footer_keys(c: &Connecting) -> Vec<(&'static str, &'static str)> {
+pub(super) fn footer_keys(c: &Connecting) -> Vec<(&'static str, String)> {
     if c.done.is_some() {
         return vec![];
     }
     if c.failed.is_none() {
-        return vec![("esc", "cancel")];
+        return vec![("esc", "cancel".into())];
     }
     let mut k = vec![(
         "↵",
         if c.direct_retry() {
-            "ssh direct"
+            "ssh direct".into()
         } else {
-            "retry"
+            "retry".into()
         },
     )];
     if c.action == Action::Ssh {
-        k.push(("^t", "try via IAP"));
+        k.push(("^t", format!("try via {}", labels().transport)));
     }
-    k.push(("esc", "back"));
+    k.push(("esc", "back".into()));
     k
 }
 
@@ -193,7 +196,7 @@ pub(super) fn conn_lines(
     let full = wd >= FULL_W && h >= FULL_H;
     let mut sub = vec![c.vm.zone.clone()];
     sub.push(match (iap, &c.vm.ip) {
-        (true, _) => "through IAP tunnel".into(),
+        (true, _) => format!("through {} tunnel", labels().transport),
         (false, Some(ip)) => format!("direct via {ip}"),
         _ => "direct".into(),
     });
@@ -286,11 +289,18 @@ pub(super) fn conn_lines(
     }
     v.push(spinner_line(c, secs, tick));
     // reserve the slow-warning rows up front so the block never re-centers when it appears
-    let warn = wrap(SLOW_WARN, wd.saturating_sub(4));
+    let t = labels().transport;
+    let slow_warn = format!("Taking unusually long: check your network, VPN or {t} permissions");
+    let warn = wrap(&slow_warn, wd.saturating_sub(4));
     let (text, st) = if secs >= 20.0 {
-        (Some(format!("{G_WARN} {SLOW_WARN}")), fg(WARN))
+        (Some(format!("{G_WARN} {slow_warn}")), fg(WARN))
     } else if secs >= 8.0 {
-        (Some(SLOW_NOTE.to_string()), fg(DIM))
+        (
+            Some(format!(
+                "Still trying: slow networks or {t} can take a while"
+            )),
+            fg(DIM),
+        )
     } else {
         (None, fg(DIM))
     };
@@ -311,7 +321,8 @@ pub(super) fn keys_line(mut v: Vec<Line<'static>>, c: &Connecting) -> Vec<Line<'
         v.push(Line::styled("opening…", fg(DIM)).centered());
         return v;
     }
-    let sp = hints(&keys, usize::MAX).spans;
+    let owned: Vec<(&str, &str)> = keys.iter().map(|(k, l)| (*k, l.as_str())).collect();
+    let sp = hints(&owned, usize::MAX).spans;
     v.push(Line::from(sp).centered());
     v
 }

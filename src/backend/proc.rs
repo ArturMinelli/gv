@@ -1,5 +1,97 @@
 //! Process helpers shared by the TUI preflight and the agent CLI.
 
+use std::{
+    io::Read,
+    os::unix::process::CommandExt,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        mpsc::{Receiver, channel},
+    },
+    time::Duration,
+};
+
+/// Value of the pid slot meaning "cancelled": set by `kill_preflight`, honored by `capture`.
+pub const CANCELLED: u32 = u32::MAX;
+
+/// Run `cmd` capturing output (stdin null, own process group).
+/// Ok(stdout, if want_out) on success, Err(stderr tail) on failure (empty if killed).
+///
+/// Cancellation protocol (no signal race): `pid` holds the child's pid while it runs and
+/// [`CANCELLED`] once `kill_preflight` asked to stop. Only this function signals the group, and
+/// only before it reaps the child, so a pid can never be signalled after it was reaped/reused.
+/// It acknowledges by resetting the slot to 0.
+pub fn capture(mut cmd: Command, pid: &AtomicU32, want_out: bool) -> Result<String, String> {
+    let out = if want_out {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let spawned = cmd
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn();
+    let mut c = spawned.map_err(|e| format!("(gcloud.spawn) could not start: {e}"))?;
+    let id = c.id();
+    if pid
+        .compare_exchange(0, id, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // cancelled before we started (or slot in use): don't run on
+        kill_group(id);
+        let _ = c.wait();
+        pid.store(0, Ordering::SeqCst);
+        return Err(String::new());
+    }
+
+    fn drain(pipe: Option<impl Read + Send + 'static>, cap: usize) -> Receiver<String> {
+        let (etx, erx) = channel();
+        std::thread::spawn(move || {
+            let (mut tail, mut buf, mut pipe) = (Vec::new(), [0u8; 4096], pipe);
+            while let Some(n) = pipe
+                .as_mut()
+                .and_then(|p| p.read(&mut buf).ok())
+                .filter(|n| *n > 0)
+            {
+                tail.extend_from_slice(&buf[..n]);
+                tail.drain(..tail.len().saturating_sub(cap));
+            }
+            let _ = etx.send(String::from_utf8_lossy(&tail).into_owned());
+        });
+        erx
+    }
+    let (so, se) = (drain(c.stdout.take(), 65536), drain(c.stderr.take(), 32768));
+    let st = loop {
+        match c.try_wait() {
+            Ok(Some(s)) => break Ok(s),
+            Ok(None) if pid.load(Ordering::SeqCst) == CANCELLED => {
+                kill_group(id);
+                let _ = c.kill();
+                break c.wait();
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => break Err(e),
+        }
+    };
+    // release the slot; if a cancel raced with a normal exit, report it as killed
+    if pid.swap(0, Ordering::SeqCst) == CANCELLED {
+        return Err(String::new());
+    }
+
+    // a persisted ssh master may keep the pipes open; never wait for EOF long
+    match st {
+        Ok(s) if s.success() => Ok(so
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default()),
+        Ok(s) if s.code().is_none() => Err(String::new()), // killed
+        _ => Err(se
+            .recv_timeout(Duration::from_millis(500))
+            .unwrap_or_default()),
+    }
+}
+
 /// SIGKILL the whole process group led by `pid` (best effort; errors ignored).
 /// Only call while the group leader is not yet reaped, so the pid cannot have been reused.
 pub fn kill_group(pid: u32) {

@@ -2,6 +2,7 @@
 use super::hints::hints;
 use super::text::{trunc, w, wrap};
 use super::{card, spin};
+use crate::backend::provider::labels;
 use crate::backend::tunnel;
 use crate::tui::app::App;
 use crate::tui::theme::*;
@@ -124,7 +125,13 @@ pub(super) fn form(f: &mut Frame, a: &App, t: &Form, area: Rect) {
                 "Connects to the VM's public address",
                 iw,
             ));
-            v.push(radio(t.iap, "Via IAP", "For VMs without a public IP", iw));
+            let l = labels();
+            v.push(radio(
+                t.iap,
+                &format!("Via {}", l.transport),
+                l.transport_desc,
+                iw,
+            ));
             &[("↑↓", "choose"), ("↵", "open tunnel"), ("esc", "back")]
         }
     };

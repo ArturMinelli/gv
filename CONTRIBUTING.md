@@ -39,6 +39,23 @@ Layers, bottom to top; each depends only on the ones below it:
 - A CLI command: extend `agent::is_agent`, `Cmd` and the parser in `agent.rs`, update `agent::HELP` (the test in `cli.rs` checks that every command is in the help), keep the JSON-on-stdout / JSON-error-on-stderr contract and document exit codes.
 - An error mapping: add a branch to `friendly` in `backend/errors.rs` (and, for ssh failures in the connect flow, `tui/connect/failure.rs`) with a test using a representative stderr snippet. Order matters: more specific matches go first.
 
+## Adding a provider
+
+Every cloud sits behind the `Provider` trait in `src/backend/provider.rs`. GCP (`src/backend/gcloud.rs`, the `Gcp` unit struct) is the only implementation today and the template to copy.
+
+1. Create `src/backend/<name>.rs` with a unit struct and `impl Provider for <Name>`. Give it a stable `id()` (the `GV_PROVIDER` value and cache directory name) and a `Labels` static for the UI wording.
+2. Register it in the one list in `provider.rs`: `static ALL = &[&Gcp]`. The first entry is also the UI fallback when `GV_PROVIDER` is unknown.
+3. Listing, auth and errors: `projects`, `instances`, `current_project`, `set_project`, `ensure_auth`. `friendly` and `is_auth` turn raw CLI stderr into a title and hint; never show raw stderr.
+4. ssh and transport: `ssh_resolve` returns `Ok(None)` to fall back to `ssh_fallback`; `ssh_attach` and `ssh_warm` reuse the same command with different ssh options. `exec_cmd`, `cp_cmd`, `tunnel_cmd` builds argv and `tunnel_marker` returns the marker string; neither runs anything.
+5. Classification: `classify` maps an ssh exit and stderr to a banner, `final_error` says what must not be retried, and `noise` lists stderr lines to drop.
+6. Security: `proxy_ok` defaults to `false`; pin the exact ProxyCommand shape as `Gcp::proxy_ok` does. Every `name_ok` must reject a leading `-`. `argv_ok` stays in the caller: never cache or run an argv it has not checked.
+7. Cache: files go under `<cache>/gv/<id>/` (see `pdir` in `cache.rs`). `gcp` keeps the legacy top-level paths, so do not move them.
+8. JSON: keep the `Instance` and `Project` keys stable. Map your provider's equivalents onto them (for example, a region or availability zone into `zone`, your machine size into `machine_type`).
+9. Never branch on the provider id in `src/tui` or `src/agent`. Differences go through `Provider` or `Labels`.
+10. Tests: add friendly-error tests with representative stderr, as `gcloud.rs` does for `is_auth` and `final_error`, plus a registry check in `provider.rs`.
+
+Multi-provider UI (a `--provider` flag, a provider picker) is not built yet; it arrives with the second provider.
+
 ## Style
 
 - Terminal widths: use the display-width helpers in `tui/ui/text.rs` (`w`, truncation helpers), never `.len()` or `.chars().count()`, for anything drawn.

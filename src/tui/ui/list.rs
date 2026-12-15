@@ -4,6 +4,7 @@
 use super::spin;
 use super::text::{hl, w};
 
+use crate::backend::provider::labels;
 use crate::tui::app::{App, Hit, List};
 use crate::tui::theme::*;
 use ratatui::Frame;
@@ -31,7 +32,11 @@ pub(super) fn age(d: Duration) -> String {
 
 /// Top row: project, VM counts, and the freshness / refreshing stamp (right-aligned, dropped if it does not fit).
 pub(super) fn header(f: &mut Frame, a: &App, r: Rect) {
-    let proj = a.project.as_deref().unwrap_or("no project");
+    let l = labels();
+    let proj = a
+        .project
+        .clone()
+        .unwrap_or_else(|| format!("no {}", l.scope));
     let run = a.vms.iter().filter(|i| i.status == "RUNNING").count();
     let shown = if a.list.q.is_empty() {
         a.vms.len().to_string()
@@ -42,7 +47,7 @@ pub(super) fn header(f: &mut Frame, a: &App, r: Rect) {
     let left = Line::from(vec![
         Span::styled("gv", hit()),
         Span::styled("  ", fg(DIM)),
-        Span::styled(proj.to_string(), fg(FG)),
+        Span::styled(proj, fg(FG)),
         Span::styled(format!("   {shown} VMs · "), fg(DIM)),
         Span::styled(format!("{G_RUN} {run} running"), bold(RUN)),
     ]);
@@ -130,11 +135,14 @@ fn badges(a: &App) -> HashMap<&str, String> {
 /// The VM table; empty and loading states are handled here.
 pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
     if a.list.hits.is_empty() {
+        let l = labels();
         let msg = match (a.loaded, a.vms.is_empty()) {
             (false, _) if a.vms_busy => return skeleton(f, r),
-            (false, _) if a.project.is_none() => "No project selected  (tab to pick one)".into(),
+            (false, _) if a.project.is_none() => {
+                format!("No {} selected  (tab to pick one)", l.scope)
+            }
             (false, _) => "No data yet  (^r to reload)".into(),
-            (_, true) => "No VMs in this project  (tab to switch project)".into(),
+            (_, true) => format!("No VMs in this {}  (tab to switch {})", l.scope, l.scope),
             _ => format!("No VMs match \"{}\"  (^u clears)", a.list.q),
         };
         return empty(f, msg, r);
@@ -188,10 +196,11 @@ pub(super) fn table(f: &mut Frame, a: &App, r: Rect) {
         Row::new(c)
     });
 
+    let l = labels();
     let mut heads = vec!["", "NAME"];
     let mut w = vec![Constraint::Length(2), Constraint::Fill(1)];
     if zone {
-        heads.push("ZONE");
+        heads.push(l.region_col);
         w.push(Constraint::Length(16));
         heads.push("STATE");
         w.push(Constraint::Length(12));

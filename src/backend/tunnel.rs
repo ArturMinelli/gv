@@ -3,7 +3,7 @@
 //! A live tunnel has `<cache>/gv/tunnels/<local>.json` (the [`Tunnel`]) and `<local>.log`
 //! (gcloud's stderr). Liveness is read from `/proc`, so a reused pid never looks alive.
 
-use super::{cache, errors, fsutil, gcloud, kill_group, name_ok};
+use super::{cache, errors, fsutil, kill_group, name_ok, provider};
 use crate::model::{GvError, Instance, Usage};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,7 @@ use std::{
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::{fs::OpenOptionsExt, process::CommandExt},
     path::{Path, PathBuf},
+    process::Command,
     process::{Child, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -47,6 +48,14 @@ pub struct Tunnel {
     pub started: u64,
     /// Whether the caller let it run in the background.
     pub detached: bool,
+    /// Id of the provider that opened the forward. Registry entries written before providers
+    /// existed have no field and load as `gcp`.
+    #[serde(default = "gcp")]
+    pub provider: String,
+}
+
+fn gcp() -> String {
+    "gcp".into()
 }
 
 impl Tunnel {
@@ -62,10 +71,6 @@ fn gv_err(title: &str, hint: &str) -> anyhow::Error {
         hint: hint.into(),
     }
     .into()
-}
-
-fn forward(local: u16, remote: u16) -> String {
-    format!("127.0.0.1:{local}:localhost:{remote}")
 }
 
 /// Parse `PORT` or `LOCAL:REMOTE` (each 1-65535). A lone `PORT` forwards the same port on both ends.
@@ -87,37 +92,6 @@ pub fn parse_ports(s: &str) -> Result<(u16, u16)> {
         [l, r] => Ok((port(l)?, port(r)?)),
         _ => Err(bad().into()),
     }
-}
-
-/// The `gcloud` arguments that forward `local` to `remote` on `i`.
-fn argv(project: &str, i: &Instance, local: u16, remote: u16, iap: bool) -> Vec<String> {
-    let mut a = vec![
-        "compute",
-        "ssh",
-        i.name.as_str(),
-        "--zone",
-        i.zone.as_str(),
-        "--project",
-        project,
-        "--quiet",
-    ];
-    if iap {
-        a.push("--tunnel-through-iap");
-    }
-    let fwd = forward(local, remote);
-    a.extend([
-        "--",
-        "-N",
-        "-L",
-        fwd.as_str(),
-        "-o",
-        "ExitOnForwardFailure=yes",
-        "-o",
-        "ServerAliveInterval=30",
-        "-o",
-        "BatchMode=yes",
-    ]);
-    a.into_iter().map(String::from).collect()
 }
 
 /// Entries with names and ports that gv would have written; anything else is dropped.
@@ -162,7 +136,7 @@ fn log_friendly(log: &Path) -> errors::Friendly {
         Some(b)
     };
     let text = tail().map(|b| String::from_utf8_lossy(&b).into_owned());
-    errors::friendly(&text.unwrap_or_default())
+    provider::friendly(&text.unwrap_or_default())
 }
 
 /// Registry, log and lock paths for the tunnel on `local`.
@@ -223,7 +197,7 @@ fn claim_port(reg: &Path, local: u16, remote: u16) -> Result<()> {
 }
 
 /// Run gcloud in its own process group with stderr going to a fresh private `log`.
-fn spawn(args: &[String], log: &Path) -> Result<Child> {
+fn spawn(mut cmd: Command, log: &Path) -> Result<Child> {
     // remove first so a planted symlink is replaced, not followed
     let _ = fs::remove_file(log);
     let logf = fs::OpenOptions::new()
@@ -231,17 +205,15 @@ fn spawn(args: &[String], log: &Path) -> Result<Child> {
         .create_new(true)
         .mode(0o600)
         .open(log)?;
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
     // shortcut: no setsid, so a detached tunnel keeps gv's session; it survives gv exiting
     // because the Child is dropped, not killed.
-    gcloud::command(&refs)
-        .stdout(Stdio::null())
+    cmd.stdout(Stdio::null())
         .stderr(Stdio::from(logf))
         .process_group(0)
         .spawn()
         .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => {
-                let f = errors::friendly("gcloud: command not found");
+                let f = provider::friendly("gcloud: command not found");
                 gv_err(&f.title, &f.hint)
             }
             _ => anyhow::anyhow!("could not start gcloud: {e}"),
@@ -356,11 +328,12 @@ fn launch(
     iap: bool,
     detached: bool,
 ) -> Result<(Tunnel, Child)> {
+    let prov = provider::active()?;
     let (reg, log) = paths(dir, local);
     claim_port(&reg, local, remote)?;
 
     let started = (|| {
-        let mut child = spawn(&argv(project, i, local, remote, iap), &log)?;
+        let mut child = spawn(prov.tunnel_cmd(project, i, local, remote, iap), &log)?;
         wait_ready(&mut child, local, &log)?;
         Ok::<_, anyhow::Error>(child)
     })();
@@ -384,6 +357,7 @@ fn launch(
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs()),
         detached,
+        provider: prov.id().into(),
     };
     if !cache::store(&reg, &t) {
         // untracked tunnels can't be stopped later, so don't leave one running
@@ -433,7 +407,10 @@ fn group_has_forward(pgid: u32, want: &str) -> bool {
 /// member of its process group does (an ssh orphaned by a dead gcloud keeps the port). Exact
 /// arguments mean a reused pid does not count; zombies have an empty cmdline.
 fn is_alive(t: &Tunnel) -> bool {
-    let want = forward(t.local, t.remote);
+    let Some(prov) = provider::get(&t.provider) else {
+        return false; // unknown provider: its forward can't be told apart from a reused pid
+    };
+    let want = prov.tunnel_marker(t.local, t.remote);
     fs::read(format!("/proc/{}/cmdline", t.pid)).is_ok_and(|c| has_arg(&c, &want))
         || group_has_forward(t.pid, &want)
 }
@@ -482,7 +459,16 @@ pub fn stop(local: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::gcloud::Gcp;
+    use crate::backend::provider::Provider;
     use std::os::unix::fs::PermissionsExt;
+
+    fn words(c: &std::process::Command) -> String {
+        c.get_args()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
 
     fn inst() -> Instance {
         Instance {
@@ -532,6 +518,7 @@ mod tests {
             pid,
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         };
         // cmdline still shows the parent until the child execs
         for _ in 0..100 {
@@ -574,7 +561,7 @@ mod tests {
         unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
         let dir = cache::tunnels_dir().unwrap();
         let (local, remote) = (40123, 5432);
-        let fwd = forward(local, remote);
+        let fwd = Gcp.tunnel_marker(local, remote);
         // the leader forks a child carrying the forward; the leader's own cmdline lacks it
         let mut leader = std::process::Command::new("sh")
             .args(["-c", r#"sh -c "sleep 30; :" "$FWD" & wait"#])
@@ -601,6 +588,7 @@ mod tests {
             pid,
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         };
         assert!(cache::store(&dir.join(format!("{local}.json")), &t));
         leader.kill().unwrap();
@@ -653,6 +641,7 @@ mod tests {
             pid: u32::MAX,
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         };
         assert!(cache::store(&reg, &dead));
         assert!(claim_port(&reg, port, 1).is_err()); // busy, but the dead entry is pruned first
@@ -663,17 +652,20 @@ mod tests {
     }
 
     #[test]
+    fn registry_without_provider_loads_as_gcp() {
+        let old = r#"{"vm":"web-1","zone":"us-east1-b","project":"p1","local":8080,"remote":80,"iap":false,"pid":1,"started":0,"detached":true}"#;
+        let t: Tunnel = serde_json::from_str(old).unwrap();
+        assert_eq!(t.provider, "gcp");
+    }
+
+    #[test]
     fn argv_shape() {
-        let a = argv("my-proj", &inst(), 5433, 5432, true);
+        let a = words(&Gcp.tunnel_cmd("my-proj", &inst(), 5433, 5432, true));
         assert_eq!(
-            a.join(" "),
+            a,
             "compute ssh web --zone us-central1-a --project my-proj --quiet --tunnel-through-iap -- -N -L 127.0.0.1:5433:localhost:5432 -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o BatchMode=yes"
         );
-        assert!(
-            !argv("my-proj", &inst(), 5432, 5432, false)
-                .join(" ")
-                .contains("tunnel")
-        );
+        assert!(!words(&Gcp.tunnel_cmd("my-proj", &inst(), 5432, 5432, false)).contains("tunnel"));
     }
 
     #[test]
@@ -692,6 +684,7 @@ mod tests {
             pid: u32::MAX, // no such process
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         };
         assert!(cache::store(&dir.join("5432.json"), &t));
         assert_eq!(list(), vec![(t.clone(), false)]);
@@ -784,6 +777,7 @@ mod tests {
             pid: u32::MAX,
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         };
         // a file named for another port is never listed, so it cannot be stuck behind stop
         assert!(cache::store(&dir.join("5000.json"), &t));
@@ -807,7 +801,7 @@ mod tests {
         body.extend_from_slice(b"gcloud: command not found\n");
         fs::write(&log, &body).unwrap();
         fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
-        let want = errors::friendly("gcloud: command not found");
+        let want = provider::friendly("gcloud: command not found");
         assert_eq!(log_friendly(&log).title, want.title);
         let _ = fs::remove_dir_all(&d);
     }

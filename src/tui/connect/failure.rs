@@ -2,11 +2,11 @@
 //!
 //! Pure string classification: no I/O, no terminal. Add new known failures to `ssh_failure`.
 use crate::backend;
-use crate::backend::errors::is_auth;
 use crate::model::{Action, Instance};
 use crate::tui::app::Banner;
 
-/// Turn a finished gcloud ssh into a friendly banner; None = the session itself was fine.
+/// Turn a finished ssh into a friendly banner; None = the session itself was fine. The active
+/// provider classifies the failure.
 pub(super) fn ssh_failure(
     a: Action,
     i: &Instance,
@@ -14,63 +14,17 @@ pub(super) fn ssh_failure(
     code: Option<i32>,
     stderr: &str,
 ) -> Option<Banner> {
-    // ssh exits 255 on connection failure; gcloud's own errors are tagged "(gcloud."; other codes are the remote shell's
-    if code == Some(0) || (code != Some(255) && !stderr.contains("(gcloud.")) {
-        return None;
-    }
-
-    let l = stderr.to_lowercase();
-    let n = &i.name;
-    Some(if l.contains("not authorized") || l.contains("4033") {
-        let mut b = Banner::new(
-            "IAP isn't authorized for this VM",
-            "ask for the IAP-secured Tunnel User role on this project",
-        );
-        b.direct = a == Action::SshIap && direct_ok && i.ip.is_some();
-        b
-    } else if l.contains("remote host identification has changed")
-        || l.contains("host key verification failed")
-    {
-        Banner::new(
-            "Host key changed",
-            "run `ssh-keygen -R <ip> -f ~/.ssh/google_compute_known_hosts` or remove that line from the file",
-        )
-    } else if is_auth(stderr) {
-        Banner::new("Sign-in needed", "run `gcloud auth login`, then try again")
-    } else if l.contains("publickey") {
-        Banner::new(
-            "SSH key was rejected",
-            "try again in a moment; check your OS Login / metadata key access",
-        )
-    } else if l.contains("timed out")
-        || l.contains("connection refused")
-        || l.contains("4003")
-        || l.contains("4047")
-    {
-        let hint = if a == Action::Ssh {
-            "firewall may block port 22; press ^t to try via IAP"
-        } else {
-            "check that the VM is running and its firewall allows IAP (35.235.240.0/20)"
-        };
-        Banner::new(format!("Couldn't reach {n}"), hint)
-    } else {
-        let f = backend::errors::friendly(stderr);
-        // friendly() falls back to the raw last line as title: never show that as a title
-        if f.title == backend::errors::clean_line(stderr) {
-            Banner::new(
-                format!("Couldn't connect to {n}"),
-                "see the details below, then retry",
-            )
-        } else {
-            Banner::new(f.title, f.hint)
-        }
-    })
+    let Ok(prov) = backend::provider::active() else {
+        let f = backend::provider::friendly(stderr);
+        return (code != Some(0)).then(|| Banner::new(f.title, f.hint));
+    };
+    prov.classify(i, a == Action::SshIap, direct_ok, code, stderr)
 }
 
 /// Banner for a failed connection attempt (raw stderr).
 pub(in crate::tui) fn fail_banner(a: Action, i: &Instance, direct_ok: bool, err: &str) -> Banner {
     ssh_failure(a, i, direct_ok, Some(255), err).unwrap_or_else(|| {
-        let f = backend::errors::friendly(err);
+        let f = backend::provider::friendly(err);
         Banner::new(f.title, f.hint)
     })
 }
@@ -78,18 +32,7 @@ pub(in crate::tui) fn fail_banner(a: Action, i: &Instance, direct_ok: bool, err:
 /// Last 3 informative stderr lines for the detail block: noise (tracebacks, python/gcloud chatter, URLs) dropped,
 /// dotted exception prefixes stripped, control-stripped and capped.
 pub(in crate::tui) fn tail_detail(err: &str) -> String {
-    const NOISE: [&str; 10] = [
-        "numpy",
-        "performance of the tunnel",
-        "please see",
-        "http://",
-        "https://",
-        "for instructions",
-        "error: [0] error during local connection",
-        "connection closed by unknown",
-        "existing host keys",
-        "warning: permanently added",
-    ];
+    let noise = backend::provider::active().map_or(&[][..], |p| p.noise());
     let clean = backend::errors::strip_controls(err);
     let keep = |l: &&str| {
         let t = l.trim();
@@ -100,7 +43,7 @@ pub(in crate::tui) fn tail_detail(err: &str) -> String {
             && !t.starts_with("Traceback")
             && !t.chars().all(|c| "^~ ".contains(c))
             && !t.trim_end_matches(':').eq_ignore_ascii_case("warning")
-            && !NOISE.iter().any(|n| low.contains(n))
+            && !noise.iter().any(|n| low.contains(n))
     };
     let lines: Vec<String> = clean
         .lines()

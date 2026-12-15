@@ -1,11 +1,16 @@
-use crate::backend::errors::friendly;
+use super::proc::capture;
+use super::sshargv::{CONTROL_PERSIST, abs, control_path, split_shell};
+use crate::backend::errors::{Friendly, clean_line};
+use crate::backend::provider::{Labels, Provider};
 use crate::model::{GvError, Instance, Project};
+use crate::tui::Banner;
 use anyhow::Result;
 use serde::Deserialize;
 use std::{
     io::Read,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::atomic::AtomicU32,
     time::{Duration, Instant},
 };
 
@@ -142,7 +147,7 @@ fn gv_err(title: &str, hint: &str) -> anyhow::Error {
 }
 
 fn friendly_err(stderr: &str) -> anyhow::Error {
-    let f = friendly(stderr);
+    let f = Gcp.friendly(stderr);
     gv_err(&f.title, &f.hint)
 }
 
@@ -237,7 +242,7 @@ pub fn ensure_auth(interactive: bool) -> Result<()> {
 /// Whether `ensure_auth` may spawn `gcloud auth login`: only a caller that allows prompts, on a tty,
 /// facing an auth error. Agent commands must never reauth interactively.
 fn may_login(interactive: bool, tty: bool, err: &str) -> bool {
-    interactive && tty && crate::backend::errors::is_auth(err)
+    interactive && tty && Gcp.is_auth(err)
 }
 
 /// Make `id` gcloud's active project (`gcloud config set project`; modifies gcloud's config).
@@ -355,6 +360,442 @@ pub fn fetch_instances(project: &str) -> Result<Vec<Instance>> {
     ])?)
 }
 
+const SSH_FLAGS: [&str; 2] = ["--quiet", "--verbosity=error"];
+// Note: gcloud itself emits `-o StrictHostKeyChecking=yes|no` BEFORE `--ssh-flag` values and ssh
+// keeps the first value, so this flag is effectively ignored: gcloud's own policy decides (verified
+// with `gcloud compute ssh --dry-run`). Kept as a harmless hint; it never weakens `yes`.
+const HOST_KEY: &str = "-oStrictHostKeyChecking=accept-new";
+
+fn forward(local: u16, remote: u16) -> String {
+    format!("127.0.0.1:{local}:localhost:{remote}")
+}
+
+/// Same, as gcloud --ssh-flag args (fallback flow).
+fn control_flags() -> Vec<String> {
+    let Some(cp) = control_path() else {
+        return vec![];
+    };
+    [
+        "ControlMaster=auto".to_string(),
+        format!("ControlPersist={CONTROL_PERSIST}"),
+    ]
+    .iter()
+    .map(|o| format!("--ssh-flag=-o{o}"))
+    .chain([format!("--ssh-flag=-oControlPath={cp}")])
+    .collect()
+}
+
+/// Google Cloud: every `gcloud` call, its error wording and its labels.
+pub struct Gcp;
+
+static LABELS: Labels = Labels {
+    cloud: "Google Cloud",
+    cloud_abbr: "GCP",
+    scope: "project",
+    scope_plural: "projects",
+    region_col: "ZONE",
+    auth_cmd: "gcloud auth login",
+    transport: "IAP",
+    transport_desc: "For VMs without a public IP",
+    cli: "gcloud",
+    transport_long: "Identity-Aware Proxy",
+    set_scope_cmd: "gcloud config set project ID",
+};
+
+impl Provider for Gcp {
+    fn id(&self) -> &'static str {
+        "gcp"
+    }
+
+    fn labels(&self) -> &'static Labels {
+        &LABELS
+    }
+
+    fn start_hint(&self, vm: &str, zone: &str) -> String {
+        format!("gcloud compute instances start {vm} --zone {zone}")
+    }
+
+    fn projects(&self) -> Result<Vec<Project>> {
+        fetch_projects()
+    }
+
+    fn instances(&self, project: &str) -> Result<Vec<Instance>> {
+        fetch_instances(project)
+    }
+
+    fn current_project(&self) -> Option<String> {
+        current_project()
+    }
+
+    fn set_project(&self, id: &str) -> Result<()> {
+        set_project(id)
+    }
+
+    fn ensure_auth(&self, interactive: bool) -> Result<()> {
+        ensure_auth(interactive)
+    }
+
+    /// Classify raw gcloud/ssh stderr into a [`Friendly`] message. Pure; unknown errors fall back
+    /// to the last meaningful line ([`clean_line`]).
+    fn friendly(&self, stderr: &str) -> Friendly {
+        let s = stderr.to_lowercase();
+        let has = |ks: &[&str]| ks.iter().any(|k| s.contains(k));
+
+        if has(&[
+            "gcloud: command not found",
+            "gcloud: not found",
+            "no such file or directory (os error 2)",
+        ]) {
+            f(
+                "gcloud isn't installed",
+                "install the Google Cloud CLI: https://cloud.google.com/sdk/docs/install",
+            )
+        } else if has(&SIGN_IN) {
+            f("Sign-in needed", "run `gcloud auth login`, then try again")
+        } else if has(&["4033"]) {
+            f(
+                "IAP isn't authorized for this VM",
+                "you need roles/iap.tunnelResourceAccessor on the project; if the VM has a public IP, direct ssh may work without IAP",
+            )
+        } else if has(&["4003", "failed to connect to backend"]) {
+            f(
+                "IAP couldn't reach the VM",
+                "allow firewall ingress from 35.235.240.0/20 on tcp:22 and make sure the VM is running",
+            )
+        } else if has(&[
+            "permission denied (publickey",
+            "permission denied (public key",
+        ]) {
+            f(
+                "SSH key was rejected",
+                "your key isn't on the VM (OS Login or metadata); check roles/compute.osLogin",
+            )
+        } else if has(&[
+            "connection timed out",
+            "connection refused",
+            "operation timed out",
+        ]) {
+            f(
+                "Couldn't connect to the VM",
+                "check that the VM is running, port 22 is open in the firewall and the IP is reachable, or try via IAP",
+            )
+        } else if has(&[
+            "has not been used in project",
+            "api has not been enabled",
+            "it is disabled",
+            "service_disabled",
+        ]) {
+            f(
+                "A required Google Cloud API isn't enabled",
+                "enable the Compute Engine API for this project with `gcloud services enable compute.googleapis.com`",
+            )
+        } else if has(&["quota", "rate limit exceeded", "resource_exhausted"]) {
+            f(
+                "Google Cloud quota exceeded",
+                "wait a moment and retry, or request a quota increase",
+            )
+        } else if has(&[
+            "could not resolve",
+            "name or service not known",
+            "network is unreachable",
+            "temporary failure in name resolution",
+            "failed to establish a new connection",
+            "connection reset",
+            "unable to reach",
+        ]) {
+            f(
+                "Network unreachable",
+                "check your internet or VPN connection and retry",
+            )
+        } else if has(&[
+            "project not found",
+            "was not found",
+            "does not have permission",
+            "403",
+            "forbidden",
+            "permission_denied",
+            "not authorized to",
+        ]) {
+            f(
+                "Project not found or no permission",
+                "check the project id and that your account has access",
+            )
+        } else {
+            let l = clean_line(stderr);
+            f(
+                if l.is_empty() {
+                    "Something went wrong"
+                } else {
+                    &l
+                },
+                "run again; if it keeps failing, check your account with `gcloud auth list`",
+            )
+        }
+    }
+
+    /// True when `e` matches gcloud's sign-in failure phrases, same list `friendly` uses.
+    fn is_auth(&self, e: &str) -> bool {
+        let e = e.to_lowercase();
+        SIGN_IN.iter().any(|k| e.contains(k))
+    }
+
+    fn name_ok(&self, s: &str) -> bool {
+        name_ok(s)
+    }
+
+    /// gcloud `--dry-run` prints the ssh argv (one ~2.8s gcloud start-up); unparseable output = None.
+    fn ssh_resolve(
+        &self,
+        p: &str,
+        i: &Instance,
+        alt: bool,
+        pid: &AtomicU32,
+    ) -> Result<Option<Vec<String>>, String> {
+        let mut args = vec![
+            "compute".to_string(),
+            "ssh".into(),
+            i.name.clone(),
+            "--zone".into(),
+            i.zone.clone(),
+            format!("--project={p}"),
+        ];
+        if alt {
+            args.push("--tunnel-through-iap".into());
+        }
+        args.extend(["--quiet".into(), "--dry-run".into()]);
+        let out = capture(
+            command(&args.iter().map(String::as_str).collect::<Vec<_>>()),
+            pid,
+            true,
+        )?;
+        Ok(out
+            .lines()
+            .rev()
+            .find(|l| l.starts_with('/'))
+            .and_then(split_shell))
+    }
+
+    fn ssh_fallback(&self, p: &str, i: &Instance, alt: bool) -> Command {
+        let mut a = vec![
+            "compute",
+            "ssh",
+            i.name.as_str(),
+            "--zone",
+            i.zone.as_str(),
+            "--project",
+            p,
+        ];
+        if alt {
+            a.push("--tunnel-through-iap");
+        }
+        command(&a)
+    }
+
+    fn ssh_attach(&self, p: &str, i: &Instance, alt: bool) -> Command {
+        let mut c = self.ssh_fallback(p, i, alt);
+        c.args(control_flags());
+        c
+    }
+
+    fn ssh_warm(&self, p: &str, i: &Instance, alt: bool) -> Command {
+        let mut c = self.ssh_fallback(p, i, alt);
+        c.args([
+            "--quiet",
+            "--command=true",
+            "--ssh-flag=-oStrictHostKeyChecking=accept-new",
+        ])
+        .args(control_flags())
+        .args(["--", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20"]);
+        c
+    }
+
+    fn proxy_ok(&self, w: &[String]) -> bool {
+        // <abs exe> [<abs script>.py] compute start-iap-tunnel <name> %p ...
+        let Some(k) = w.iter().position(|x| x == "compute") else {
+            return false;
+        };
+        (k == 1 || (k == 2 && w[1].ends_with(".py") && abs(&w[1])))
+            && abs(&w[0])
+            && w.get(k + 1).is_some_and(|x| x == "start-iap-tunnel")
+            && w.get(k + 2).is_some_and(|n| !n.starts_with('-'))
+            && w.get(k + 3).is_some_and(|x| x == "%p")
+    }
+
+    fn exec_cmd(&self, p: &str, i: &Instance, cmd: &str) -> Command {
+        let (project_flag, host_key, command_flag) = (
+            format!("--project={p}"),
+            format!("--ssh-flag={HOST_KEY}"),
+            format!("--command={cmd}"),
+        );
+        let mut c = command(&[
+            "compute",
+            "ssh",
+            i.name.as_str(),
+            "--zone",
+            i.zone.as_str(),
+            project_flag.as_str(),
+        ]);
+        c.args(SSH_FLAGS).args([
+            host_key.as_str(),
+            command_flag.as_str(),
+            "--",
+            "-T",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=20",
+        ]);
+        c
+    }
+
+    fn cp_cmd(&self, p: &str, i: &Instance, src: &str, dst: &str) -> Command {
+        let (project_flag, host_key) = (format!("--project={p}"), format!("--scp-flag={HOST_KEY}"));
+        let mut c = command(&[
+            "compute",
+            "scp",
+            "--recurse",
+            "--zone",
+            i.zone.as_str(),
+            project_flag.as_str(),
+        ]);
+        c.args(SSH_FLAGS).args([host_key.as_str(), src, dst]);
+        c
+    }
+
+    fn tunnel_cmd(&self, p: &str, i: &Instance, local: u16, remote: u16, alt: bool) -> Command {
+        let fwd = forward(local, remote);
+        let mut a = vec![
+            "compute",
+            "ssh",
+            i.name.as_str(),
+            "--zone",
+            i.zone.as_str(),
+            "--project",
+            p,
+            "--quiet",
+        ];
+        if alt {
+            a.push("--tunnel-through-iap");
+        }
+        a.extend([
+            "--",
+            "-N",
+            "-L",
+            fwd.as_str(),
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-o",
+            "ServerAliveInterval=30",
+            "-o",
+            "BatchMode=yes",
+        ]);
+        command(&a)
+    }
+
+    fn tunnel_marker(&self, local: u16, remote: u16) -> String {
+        forward(local, remote)
+    }
+
+    fn classify(
+        &self,
+        i: &Instance,
+        alt: bool,
+        direct_ok: bool,
+        code: Option<i32>,
+        stderr: &str,
+    ) -> Option<Banner> {
+        // ssh exits 255 on connection failure; gcloud's own errors are tagged "(gcloud."; other codes are the remote shell's
+        if code == Some(0) || (code != Some(255) && !stderr.contains("(gcloud.")) {
+            return None;
+        }
+
+        let l = stderr.to_lowercase();
+        let n = &i.name;
+        Some(if l.contains("not authorized") || l.contains("4033") {
+            let mut b = Banner::new(
+                "IAP isn't authorized for this VM",
+                "ask for the IAP-secured Tunnel User role on this project",
+            );
+            b.direct = alt && direct_ok && i.ip.is_some();
+            b
+        } else if l.contains("remote host identification has changed")
+            || l.contains("host key verification failed")
+        {
+            Banner::new(
+                "Host key changed",
+                "run `ssh-keygen -R <ip> -f ~/.ssh/google_compute_known_hosts` or remove that line from the file",
+            )
+        } else if self.is_auth(stderr) {
+            Banner::new("Sign-in needed", "run `gcloud auth login`, then try again")
+        } else if l.contains("publickey") {
+            Banner::new(
+                "SSH key was rejected",
+                "try again in a moment; check your OS Login / metadata key access",
+            )
+        } else if l.contains("timed out")
+            || l.contains("connection refused")
+            || l.contains("4003")
+            || l.contains("4047")
+        {
+            let hint = if !alt {
+                "firewall may block port 22; press ^t to try via IAP"
+            } else {
+                "check that the VM is running and its firewall allows IAP (35.235.240.0/20)"
+            };
+            Banner::new(format!("Couldn't reach {n}"), hint)
+        } else {
+            let f = self.friendly(stderr);
+            // friendly() falls back to the raw last line as title: never show that as a title
+            if f.title == clean_line(stderr) {
+                Banner::new(
+                    format!("Couldn't connect to {n}"),
+                    "see the details below, then retry",
+                )
+            } else {
+                Banner::new(f.title, f.hint)
+            }
+        })
+    }
+
+    fn final_error(&self, e: &str) -> bool {
+        let l = e.to_lowercase();
+        e.is_empty() || l.contains("4033") || l.contains("not authorized")
+    }
+
+    fn noise(&self) -> &'static [&'static str] {
+        &[
+            "numpy",
+            "performance of the tunnel",
+            "please see",
+            "http://",
+            "https://",
+            "for instructions",
+            "error: [0] error during local connection",
+            "connection closed by unknown",
+            "existing host keys",
+            "warning: permanently added",
+        ]
+    }
+}
+
+/// Lowercase phrases gcloud prints when sign-in is needed; shared by [`friendly`] and [`is_auth`].
+const SIGN_IN: [&str; 7] = [
+    "reauthentication",
+    "gcloud auth login",
+    "no credentialed accounts",
+    "do not currently have an active account",
+    "invalid_grant",
+    "token has been expired",
+    "refresh token",
+];
+
+fn f(title: &str, hint: &str) -> Friendly {
+    Friendly {
+        title: title.into(),
+        hint: hint.into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -460,5 +901,89 @@ mod tests {
         }
         assert!(name_ok(&"a".repeat(128)));
         assert!(!name_ok(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn iap_4033() {
+        let e = "ERROR: [0] Error during local connection to [stdin]: Error while connecting [4033: 'not authorized'].\nConnection closed by UNKNOWN port 65535";
+        let r = Gcp.friendly(e);
+        assert!(r.title.contains("IAP") && r.hint.contains("iap.tunnelResourceAccessor"));
+    }
+
+    #[test]
+    fn iap_4003() {
+        assert!(
+            Gcp.friendly("Error while connecting [4003: 'failed to connect to backend'].")
+                .hint
+                .contains("35.235.240.0/20")
+        );
+    }
+
+    #[test]
+    fn publickey_beats_timeout() {
+        assert!(
+            Gcp.friendly("user@203.0.113.4: Permission denied (publickey).")
+                .title
+                .contains("key")
+        );
+        assert!(
+            Gcp.friendly("ssh: connect to host 203.0.113.4 port 22: Connection timed out")
+                .title
+                .contains("connect")
+        );
+    }
+
+    #[test]
+    fn reauth() {
+        let e = "ERROR: (gcloud.compute.ssh) There was a problem refreshing your current auth tokens: Reauthentication failed. cannot prompt during non-interactive execution.";
+        assert!(Gcp.friendly(e).hint.contains("gcloud auth login"));
+    }
+
+    #[test]
+    fn traceback_stripped_unknown() {
+        let e = "A module that was compiled using NumPy 1.x cannot be run in\nNumPy 2.0.2 as it may crash.\nTraceback (most recent call last):\n  File \"/x/y.py\", line 1, in <module>\n    import foo\nERROR: (gcloud.compute.ssh) boom happened";
+        let r = Gcp.friendly(e);
+        assert_eq!(r.title, "boom happened");
+    }
+
+    #[test]
+    fn api_and_project() {
+        assert!(
+            Gcp.friendly(
+                "Compute Engine API has not been used in project 123 before or it is disabled."
+            )
+            .title
+            .contains("API")
+        );
+        assert!(
+            Gcp.friendly("ERROR: (gcloud.compute.ssh) The resource 'projects/x' was not found")
+                .title
+                .contains("Project")
+        );
+    }
+
+    #[test]
+    fn is_auth_is_specific() {
+        assert!(
+            Gcp.is_auth("Reauthentication failed. cannot prompt during non-interactive execution.")
+        );
+        assert!(Gcp.is_auth(
+            "ERROR: (gcloud.auth.print-access-token) You do not currently have an active account selected."
+        ));
+        assert!(Gcp.is_auth("Sign-in needed: run `gcloud auth login`, then try again"));
+        assert!(!Gcp.is_auth("Error while connecting [4033: 'not authorized']"));
+        assert!(!Gcp.is_auth("ERROR: project 'auth-portal' was not found"));
+        assert!(!Gcp.is_auth("Invalid value for field 'token'"));
+        let f = Gcp.friendly("ERROR: something odd happened");
+        assert!(!Gcp.is_auth(&format!("{}: {}", f.title, f.hint)));
+    }
+
+    #[test]
+    fn final_errors() {
+        assert!(
+            Gcp.final_error("")
+                && Gcp.final_error("[4033]")
+                && !Gcp.final_error("Host key verification failed.")
+        );
     }
 }

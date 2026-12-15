@@ -3,10 +3,9 @@
 //! Owns leaving and re-entering the TUI around the child process; must not decide what a failure means (that is
 //! `failure::ssh_failure`).
 use super::failure::ssh_failure;
-use crate::backend;
+use crate::backend::{self, provider::labels};
 use crate::model::{Action, Instance};
 use crate::tui::app::Banner;
-use crate::tui::connect::argv::control_flags;
 use crate::tui::restore;
 use crossterm::event;
 use ratatui::DefaultTerminal;
@@ -22,23 +21,14 @@ pub(in crate::tui) fn run_ssh(
     i: &Instance,
     direct_ok: bool,
 ) -> Option<(Banner, String)> {
-    let (cp, mut args) = (
-        control_flags(),
-        vec![
-            "compute",
-            "ssh",
-            &i.name,
-            "--zone",
-            &i.zone,
-            "--project",
-            project,
-        ],
-    );
-    if a == Action::SshIap {
-        args.push("--tunnel-through-iap");
-    }
-    args.extend(cp.iter().map(String::as_str)); // attach to the master the preflight opened
-    run_session(term, backend::gcloud_command(&args), a, i, direct_ok)
+    let prov = backend::active().ok()?; // connect() already rejected an unknown provider
+    run_session(
+        term,
+        prov.ssh_attach(project, i, a == Action::SshIap),
+        a,
+        i,
+        direct_ok,
+    )
 }
 
 /// Run an interactive session on the real terminal; None = ended fine.
@@ -54,7 +44,7 @@ pub(in crate::tui) fn run_session(
     let (code, err) = match child {
         Err(_) => (
             None,
-            "(gcloud.spawn) could not start the connection".to_string(),
+            format!("({}.spawn) could not start the connection", labels().cli),
         ),
         Ok(mut c) => {
             // buffer stderr: echoed only if the session isn't a failure we explain ourselves

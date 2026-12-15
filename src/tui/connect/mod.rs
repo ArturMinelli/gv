@@ -14,9 +14,10 @@ pub(super) use failure::{fail_banner, tail_detail};
 pub(super) use session::{run_session, run_ssh};
 
 use crate::backend;
+use crate::backend::CANCELLED;
 use crate::model::{Action, Instance};
 use crate::tui::app::{Msg, Stage};
-use preflight::{CANCELLED, dry_run, final_error, legacy_preflight, probe, probe_diag};
+use preflight::{legacy_preflight, probe, probe_diag, resolve};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
@@ -33,6 +34,8 @@ pub(super) fn connect(
     id: u64,
     known: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
+    let prov = backend::active().map_err(|e| format!("{e:#}"))?;
+    let alt = a == Action::SshIap;
     let key = argv_key(a, project, i);
     let stage = |s| {
         let _ = tx.send(Msg::Stage(id, s));
@@ -45,7 +48,7 @@ pub(super) fn connect(
     if let Some(argv) = cached {
         stage(Stage::Connecting);
         match probe(&argv, pid) {
-            Err(e) if final_error(&e) => return Err(e),
+            Err(e) if prov.final_error(&e) => return Err(e),
             Err(_) => {
                 backend::drop_argv(&key);
                 stage(Stage::Preparing);
@@ -56,8 +59,8 @@ pub(super) fn connect(
     let argv = match known {
         Some(k) => k,
         None => {
-            let Some(argv) = dry_run(a, project, i, pid)? else {
-                return legacy_preflight(a, project, i, pid).map(|_| vec![]);
+            let Some(argv) = resolve(prov, project, i, alt, pid)? else {
+                return legacy_preflight(prov, project, i, alt, pid).map(|_| vec![]);
             };
             let _ = tx.send(Msg::Fresh(id, key.clone(), argv.clone()));
             argv
@@ -88,7 +91,10 @@ pub(super) fn preflight(
 /// Silent dry-run so the first Enter is fast; only stores the argv (Msg::Prefetched just frees the slot).
 pub(super) fn prefetch(tx: Sender<Msg>, a: Action, project: String, i: Instance) {
     std::thread::spawn(move || {
-        if let Ok(Some(argv)) = dry_run(a, &project, &i, &AtomicU32::new(0)) {
+        if let Ok(prov) = backend::active()
+            && let Ok(Some(argv)) =
+                resolve(prov, &project, &i, a == Action::SshIap, &AtomicU32::new(0))
+        {
             backend::store_argv(&argv_key(a, &project, &i), &argv);
         }
         let _ = tx.send(Msg::Prefetched);

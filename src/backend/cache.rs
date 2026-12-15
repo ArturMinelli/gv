@@ -8,7 +8,7 @@
 //! entries with names that are not plain `[a-z0-9._-]` identifiers are dropped. Writes are
 //! best-effort and silently ignore I/O errors.
 
-use crate::backend::{fsutil, name_ok, sshargv::argv_ok};
+use crate::backend::{fsutil, name_ok, provider, sshargv::argv_ok};
 use crate::model::{Instance, Project};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -44,6 +44,23 @@ pub(super) fn tunnels_dir() -> Option<PathBuf> {
     let d = dir()?.join("tunnels");
     let _ = fs::DirBuilder::new().mode(0o700).create(&d);
     fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
+}
+
+/// Per-provider cache dir: `gcp` keeps the top level (where earlier releases wrote), others get
+/// `<cache>/gv/<id>`; created and trust-checked like [`tunnels_dir`].
+fn pdir(id: &str) -> Option<PathBuf> {
+    let d = dir()?;
+    if id == "gcp" {
+        return Some(d);
+    }
+    let d = d.join(id);
+    let _ = fs::DirBuilder::new().mode(0o700).create(&d);
+    fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
+}
+
+/// [`pdir`] for the active provider.
+fn here() -> Option<PathBuf> {
+    pdir(provider::active().ok()?.id())
 }
 
 /// Serializes tests that set the process-global `XDG_CACHE_HOME`.
@@ -114,20 +131,22 @@ fn inst_file(project: &str) -> Option<PathBuf> {
             }
         })
         .collect();
-    Some(dir()?.join(format!("instances-{safe}.json")))
+    Some(here()?.join(format!("instances-{safe}.json")))
 }
 
 /// Cached projects and the cache file's age, or `None` on a miss or unreadable file.
 pub fn cached_projects() -> Option<(Vec<Project>, Duration)> {
-    let (p, age) = load::<Vec<Project>>(&dir()?.join("projects.json"))?;
-    Some((keep(p, |p| name_ok(&p.id) && short(&p.name)), age))
+    let a = provider::active().ok()?;
+    let (p, age) = load::<Vec<Project>>(&here()?.join("projects.json"))?;
+    Some((keep(p, |p| a.name_ok(&p.id) && short(&p.name)), age))
 }
 /// Cached instances of `project` and the cache file's age; invalid entries are filtered out.
 pub fn cached_instances(project: &str) -> Option<(Vec<Instance>, Duration)> {
+    let a = provider::active().ok()?;
     let (i, age) = load::<Vec<Instance>>(&inst_file(project)?)?;
     let ok = |i: &Instance| {
-        name_ok(&i.name)
-            && name_ok(&i.zone)
+        a.name_ok(&i.name)
+            && a.name_ok(&i.zone)
             && [&i.status, &i.machine_type].iter().all(|s| short(s))
             && [&i.ip, &i.internal_ip]
                 .iter()
@@ -137,7 +156,7 @@ pub fn cached_instances(project: &str) -> Option<(Vec<Instance>, Duration)> {
 }
 /// Write the project list to the cache (best-effort; writes `projects.json`).
 pub fn store_projects(p: &[Project]) {
-    if let Some(d) = dir() {
+    if let Some(d) = here() {
         store(&d.join("projects.json"), p);
     }
 }
@@ -150,13 +169,14 @@ pub fn store_instances(project: &str, i: &[Instance]) {
 
 /// The project last opened in the TUI (`last-project.json`), if it is still a valid name.
 pub fn last_project() -> Option<String> {
-    load::<String>(&dir()?.join("last-project.json"))
+    let a = provider::active().ok()?;
+    load::<String>(&here()?.join("last-project.json"))
         .map(|(p, _)| p)
-        .filter(|p| name_ok(p))
+        .filter(|p| a.name_ok(p))
 }
 /// Remember `id` as the project to reopen next time (best-effort).
 pub fn store_last_project(id: &str) {
-    if let (Some(d), true) = (dir(), name_ok(id)) {
+    if let (Some(d), true) = (here(), name_ok(id)) {
         store(&d.join("last-project.json"), id);
     }
 }
@@ -170,11 +190,14 @@ const MAX_ARGV: usize = 200;
 // shortcut: read-modify-write is not locked, so two gv processes can drop each other's entry (writes stay atomic, worst case is one extra dry-run); add a lock file if it ever matters.
 fn load_argv() -> Vec<(String, Vec<String>)> {
     let Some((mut v, _)) =
-        dir().and_then(|d| load::<Vec<(String, Vec<String>)>>(&d.join("ssh-argv.json")))
+        here().and_then(|d| load::<Vec<(String, Vec<String>)>>(&d.join("ssh-argv.json")))
     else {
         return vec![];
     };
-    v.retain(|(k, a)| short(k) && argv_ok(a));
+    let Ok(p) = provider::active() else {
+        return vec![];
+    };
+    v.retain(|(k, a)| short(k) && argv_ok(a, p));
     v.truncate(MAX_ARGV);
     v
 }
@@ -193,7 +216,7 @@ fn put_argv(
 }
 
 fn save_argv(v: &[(String, Vec<String>)]) {
-    if let Some(d) = dir() {
+    if let Some(d) = here() {
         store(&d.join("ssh-argv.json"), v);
     }
 }
@@ -208,7 +231,7 @@ pub fn cached_argv(key: &str) -> Option<Vec<String>> {
 /// Remember the ssh argv for `key`. Ignored unless the argv passes the safety check
 /// (see [`argv_ok`]); this is what makes replaying it safe.
 pub fn store_argv(key: &str, argv: &[String]) {
-    if argv_ok(argv) && short(key) {
+    if short(key) && provider::active().is_ok_and(|p| argv_ok(argv, p)) {
         save_argv(&put_argv(load_argv(), key, Some(argv.to_vec())))
     }
 }
@@ -317,6 +340,19 @@ mod tests {
     }
 
     #[test]
+    fn other_providers_get_their_own_dir() {
+        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let d = std::env::temp_dir().join(format!("gv-pdir-test-{}", std::process::id()));
+        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
+        let gcp = pdir("gcp").unwrap();
+        let other = pdir("aws").unwrap();
+        assert_eq!(gcp, dir().unwrap());
+        assert_eq!(other, gcp.join("aws"));
+        assert_ne!(gcp.join("projects.json"), other.join("projects.json"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn skill_hint_marker_roundtrip() {
         let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let d = std::env::temp_dir().join(format!("gv-hint-test-{}", std::process::id()));
@@ -334,8 +370,9 @@ mod tests {
 
     #[test]
     fn argv_validation() {
+        use crate::backend::gcloud::Gcp;
         let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(argv_ok(&v(&["/usr/bin/ssh", "-t", "u@h"])));
+        assert!(argv_ok(&v(&["/usr/bin/ssh", "-t", "u@h"]), &Gcp));
         for bad in [
             v(&["ssh", "u@h"]),
             v(&["/usr/bin/scp", "x"]),
@@ -343,7 +380,7 @@ mod tests {
             v(&["/usr/bin/ssh", "a\nb"]),
             v(&["/usr/bin/ssh", "a\0b"]),
         ] {
-            assert!(!argv_ok(&bad), "{bad:?}");
+            assert!(!argv_ok(&bad, &Gcp), "{bad:?}");
         }
         let mut e = vec![];
         for n in 0..MAX_ARGV + 5 {

@@ -69,6 +69,7 @@ pub(super) fn demo_tunnels() -> Vec<(Tunnel, bool)> {
         pid: 0,
         started: now.saturating_sub(180),
         detached: true,
+        provider: "gcp".into(),
     };
     vec![
         (t("db-primary", 5432), true),

@@ -2,6 +2,7 @@
 //!
 //! Hints are given in priority order: on narrow terminals the tail is dropped, never clipped mid-word.
 use super::text::w;
+use crate::backend::provider::labels;
 use crate::tui::theme::*;
 use ratatui::Frame;
 use ratatui::layout::Rect;
@@ -28,16 +29,23 @@ pub(super) fn hints(keys: &[(&str, &str)], max: usize) -> Line<'static> {
 
 /// Bottom row of the main and picker views.
 pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
+    let l = labels();
+    let transport = l.transport.to_lowercase();
+    let ssh = if iap {
+        format!("ssh ({transport})")
+    } else {
+        "ssh".into()
+    };
     // priority order: the tail is what gets dropped on narrow terminals
     let keys: &[(&str, &str)] = if picker {
         &[("↵", "select"), ("↑↓", "move"), ("esc", "back")]
     } else {
         &[
-            ("↵", if iap { "ssh (iap)" } else { "ssh" }),
-            ("^t", "iap"),
+            ("↵", &ssh),
+            ("^t", &transport),
             ("^o", "tunnel"),
             ("^l", "tunnels"),
-            ("tab", "project"),
+            ("tab", l.scope),
             ("^y", "copy ip"),
             ("^r", "reload"),
             ("esc", "quit"),

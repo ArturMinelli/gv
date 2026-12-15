@@ -1,5 +1,6 @@
 //! `gv tunnel`: start, list and stop the port forwards in [`backend::tunnel`]'s registry.
 use super::{AgentError, auth, check_name, err, lift, out, project_of, resolve_vm, running};
+use crate::backend::provider::labels;
 use crate::backend::{
     self,
     tunnel::{INTERRUPT, Tunnel},
@@ -129,7 +130,7 @@ fn start(vm: &str, spec: &str, a: &TunnelArgs, json: bool) -> Result<i32, AgentE
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
-    check_name(&i.zone, "zone")?;
+    check_name(&i.zone, &labels().region_col.to_lowercase())?;
     running(&i)?;
 
     let detach = a.detach || json;
@@ -335,6 +336,7 @@ mod tests {
             pid: 1,
             started: 100,
             detached: true,
+            provider: "gcp".into(),
         }
     }
 

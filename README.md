@@ -44,6 +44,10 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 - Non-interactive JSON CLI: `list`, `projects`, `resolve`, `exec`, `cp`, with stable exit codes.
 - Also usable as a Rust library.
 
+## Providers
+
+GCP via `gcloud` is the supported provider today. The code is built around a `Provider` trait, so other clouds can be added. Select one with the `GV_PROVIDER` env var (default `gcp`; an unknown value currently falls back to the first registered provider). To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
+
 ## Requirements
 
 - `gcloud` (Google Cloud CLI), installed and authenticated (`gcloud auth login`).

@@ -1,4 +1,4 @@
-use super::{errors, gcloud};
+use super::{errors, provider};
 use crate::model::{Action, Instance};
 use anyhow::{Result, bail};
 use std::{
@@ -30,27 +30,13 @@ pub fn run_action(a: Action, project: &str, i: &Instance) -> Result<i32> {
     match a {
         Action::Ssh | Action::SshIap => {
             let iap = a == Action::SshIap;
-            let mut args = vec![
-                "compute",
-                "ssh",
-                &i.name,
-                "--zone",
-                &i.zone,
-                "--project",
-                project,
-                "--quiet",
-            ];
-            if iap {
-                args.push("--tunnel-through-iap");
-            }
-            let mut child = match gcloud::command(&args)
-                .stdin(Stdio::inherit())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
+            let prov = provider::active()?;
+            let mut c = prov.ssh_fallback(project, i, iap);
+            c.arg("--quiet");
+            let mut child = match c.stdin(Stdio::inherit()).stderr(Stdio::piped()).spawn() {
                 Ok(c) => c,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let f = errors::friendly("gcloud: command not found");
+                    let f = provider::friendly("gcloud: command not found");
                     bail!("{}\n  {}", f.title, f.hint)
                 }
                 Err(e) => bail!("could not start gcloud: {e}"),
@@ -77,7 +63,7 @@ pub fn run_action(a: Action, project: &str, i: &Instance) -> Result<i32> {
             }
 
             // 255 = ssh transport failure; other codes are the remote command's own status
-            let f = errors::friendly(&all);
+            let f = provider::friendly(&all);
             if code == 255 || !held.trim().is_empty() {
                 let extra: Vec<String> = if iap && all.contains("4033") {
                     vec![format!("Retry without IAP: gv ssh {}", i.name)]

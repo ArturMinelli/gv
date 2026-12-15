@@ -2,44 +2,10 @@
 //!
 //! Must not spawn the connection itself (see `preflight` and `session`); `ssh_command` only builds a `Command`.
 use crate::backend;
-pub(super) use crate::backend::split_shell;
+use crate::backend::CONTROL_PERSIST;
+pub(super) use crate::backend::control_path;
 use crate::model::{Action, Instance};
 use std::process::Command;
-
-/// Seconds the ssh ControlMaster outlives the probe (used by the probe and the gcloud fallback flags).
-const CONTROL_PERSIST: u32 = 60;
-
-/// ssh ControlPath (dir is private to the user so the socket can't be hijacked); None = multiplexing off.
-pub(super) fn control_path() -> Option<String> {
-    use std::os::unix::fs::DirBuilderExt;
-    let uid = backend::fsutil::my_uid();
-    let dir = match std::env::var("XDG_RUNTIME_DIR") {
-        Ok(d) if !d.is_empty() => format!("{d}/gv"),
-        _ => format!("/tmp/gv-{}", std::env::var("USER").unwrap_or_default()),
-    };
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
-    // no ControlPath if the dir isn't a real private dir of ours (just slower, no pre-warmed master)
-    let own = std::fs::symlink_metadata(&dir).is_ok_and(|m| {
-        use std::os::unix::fs::MetadataExt;
-        m.is_dir() && m.mode() & 0o077 == 0 && m.uid() == uid
-    });
-    own.then(|| format!("{dir}/%C"))
-}
-
-/// Same, as gcloud --ssh-flag args (fallback flow).
-pub(super) fn control_flags() -> Vec<String> {
-    let Some(cp) = control_path() else {
-        return vec![];
-    };
-    [
-        "ControlMaster=auto".to_string(),
-        format!("ControlPersist={CONTROL_PERSIST}"),
-    ]
-    .iter()
-    .map(|o| format!("--ssh-flag=-o{o}"))
-    .chain([format!("--ssh-flag=-oControlPath={cp}")])
-    .collect()
-}
 
 /// Rewrite gcloud's ssh argv. `-o` options go first (ssh keeps the first value). probe: quiet master + `true`; else: attach, interactive.
 pub(super) fn rewrite_ssh(argv: &[String], sock: Option<&str>, probe: bool) -> Vec<String> {
@@ -93,6 +59,7 @@ pub(in crate::tui) fn ssh_command(argv: &[String]) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::split_shell;
     use crate::tui::connect::testutil::vm;
 
     const IAP: &str = r#"/usr/bin/ssh -t -i /home/u/.ssh/k -o CheckHostIP=no -o StrictHostKeyChecking=yes -o "ProxyCommand /py/python3 /g/gcloud.py compute start-iap-tunnel vm %p --listen-on-stdin --project=p" -o ProxyUseFdpass=no u@compute.1"#;

@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+- `GV_PROVIDER` env var selects the cloud provider (default `gcp`; an unknown value currently falls back to the first registered provider).
+
+### Changed
+- Internal: cloud access moved behind a `Provider` trait (`src/backend/provider.rs`), with GCP as the only implementation. No user-visible change for GCP.
+- `gv ssh` passes `--quiet` after `--tunnel-through-iap` instead of before it. Same behaviour; only the argument order differs.
+- Tunnel registry entries gain an optional `provider` field. Existing entries still load.
+
 ## [0.2.1] - 2026-12-10
 
 ### Fixed

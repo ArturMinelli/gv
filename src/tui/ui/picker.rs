@@ -2,6 +2,7 @@
 use super::list::input_line;
 use super::text::{hl, w};
 use super::{card, spin};
+use crate::backend::provider::labels;
 use crate::tui::app::{App, List};
 use crate::tui::theme::*;
 use ratatui::Frame;
@@ -25,10 +26,13 @@ pub(super) fn picker(f: &mut Frame, a: &App, p: &List, area: Rect) {
         .flex(Flex::Center)
         .areas(r);
 
+    let l = labels();
+    let plural = l.scope_plural;
+    let cap = plural[..1].to_uppercase() + &plural[1..];
     let title = if a.projects_busy {
-        format!(" Projects {} ", spin(a))
+        format!(" {cap} {} ", spin(a))
     } else {
-        " Projects ".into()
+        format!(" {cap} ")
     };
     let blk = card(&title)
         .border_style(fg(ACCENT))
@@ -44,13 +48,13 @@ pub(super) fn picker(f: &mut Frame, a: &App, p: &List, area: Rect) {
     ])
     .areas(inner);
 
-    let cur = input_line(f, p, input, "filter projects");
+    let cur = input_line(f, p, input, &format!("filter {plural}"));
     f.set_cursor_position(cur);
 
     if p.hits.is_empty() {
         let msg = match (a.projects.is_empty(), a.projects_busy) {
-            (true, true) => format!("{} loading projects…", spin(a)),
-            (true, false) => "No projects found  (run `gcloud auth login`)".into(),
+            (true, true) => format!("{} loading {plural}…", spin(a)),
+            (true, false) => format!("No {plural} found  (run `{}`)", l.auth_cmd),
             _ => format!("No projects match \"{}\"  (^u clears)", p.q),
         };
         let para = Paragraph::new(msg)

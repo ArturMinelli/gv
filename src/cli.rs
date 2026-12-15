@@ -4,6 +4,7 @@
 //! `ssh`/`refresh` commands or the [`agent`] JSON commands, prints errors in a friendly
 //! form and exits the process.
 
+use crate::backend::provider::labels;
 use crate::{
     agent, backend,
     model::{self, Action, Usage},
@@ -13,14 +14,18 @@ use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use std::io::IsTerminal;
 
-/// Help text for the interactive commands (`gv --help` appends [`agent::HELP`]).
-pub const HELP: &str = "gv - pick a GCP VM and connect
+/// Help text for the interactive commands (`gv --help` appends [`agent::help`]).
+pub fn help() -> String {
+    let l = labels();
+    let (abbr, scope, transport, long) = (l.cloud_abbr, l.scope, l.transport, l.transport_long);
+    format!(
+        "gv - pick a {abbr} VM and connect
 
 usage:
-  gv                 VM picker for the current project
-  gv project         open on the project picker
+  gv                 VM picker for the current {scope}
+  gv project         open on the {scope} picker
   gv ssh [--iap] [query]  pre-filtered picker; a single match connects at once
-                     --iap tunnels through Identity-Aware Proxy
+                     --iap tunnels through {long}
   gv refresh         refetch projects + instances into the cache
   gv skill install [--dir D]  install the agent skill (default ~/.claude/skills)
   gv skill print     print the agent skill (SKILL.md) to stdout
@@ -29,13 +34,15 @@ usage:
 
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
 
-keys: enter ssh | ctrl-t ssh via IAP | ctrl-o tunnel | ctrl-l tunnels
-      tab project | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit";
+keys: enter ssh | ctrl-t ssh via {transport} | ctrl-o tunnel | ctrl-l tunnels
+      tab {scope} | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit"
+    )
+}
 
 /// Run `f`; if it fails with an auth error, reauth on the tty and retry once.
 fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
     match f() {
-        Err(e) if backend::errors::is_auth(&format!("{e:#}")) => {
+        Err(e) if backend::provider::is_auth(&format!("{e:#}")) => {
             backend::ensure_auth(true)?;
             f()
         }
@@ -51,15 +58,22 @@ fn refresh() -> Result<()> {
     backend::store_projects(&projects);
 
     let Some(p) = backend::start_project() else {
-        println!("refreshed {} projects (no active project)", projects.len());
+        let l = labels();
+        println!(
+            "refreshed {} {} (no active {})",
+            projects.len(),
+            l.scope_plural,
+            l.scope
+        );
         return Ok(());
     };
 
     let vms = with_auth(|| backend::fetch_instances(&p))?;
     backend::store_instances(&p, &vms);
     println!(
-        "refreshed {} projects, {} VMs in {p}",
+        "refreshed {} {}, {} VMs in {p}",
         projects.len(),
+        labels().scope_plural,
         vms.len()
     );
 
@@ -83,7 +97,7 @@ pub fn main() -> ! {
             if let Some(u) = e.downcast_ref::<Usage>() {
                 eprintln!("gv: {u}");
             } else {
-                let f = backend::errors::friendly(&format!("{e:#}"));
+                let f = backend::provider::friendly(&format!("{e:#}"));
                 eprint!("{}", backend::errors::render(&f.title, &f.hint, &[]));
             }
             1
@@ -142,11 +156,11 @@ fn run(args: Vec<String>) -> Result<i32> {
         return Ok(agent::run(&args));
     }
     if args.first().is_some_and(|a| a == "help") && args.get(1).is_some_and(|a| a == "agent") {
-        println!("{}", agent::HELP);
+        println!("{}", agent::help());
         return Ok(0);
     }
-    let help = format!("{HELP}\n\n{}", agent::HELP);
-    let cmd = Cli::command().override_help(help.clone());
+    let full = format!("{}\n\n{}", help(), agent::help());
+    let cmd = Cli::command().override_help(full.clone());
     let cli = match cmd.try_get_matches_from(std::iter::once("gv".to_string()).chain(args)) {
         Ok(m) => Cli::from_arg_matches(&m).map_err(|e| e.exit())?,
         Err(e) => e.exit(),
@@ -163,7 +177,7 @@ fn run(args: Vec<String>) -> Result<i32> {
     match cli.cmd {
         None => {}
         Some(Cmd::Help) => {
-            println!("{help}");
+            println!("{full}");
             return Ok(0);
         }
         Some(Cmd::Refresh) => return refresh().map(|_| 0),
@@ -198,8 +212,9 @@ fn run(args: Vec<String>) -> Result<i32> {
                 match search::matches(&vms, &opts.query).as_slice() {
                     [one] => return connect(act, &p, one, false),
                     [] => anyhow::bail!(Usage(format!(
-                        "no VM matches '{}' in project {p} (gv refresh to update the cache)",
-                        opts.query
+                        "no VM matches '{}' in {} {p} (gv refresh to update the cache)",
+                        opts.query,
+                        labels().scope
                     ))),
                     _ => {}
                 }
@@ -240,7 +255,7 @@ mod tests {
             Cli::command().render_version().trim(),
             format!("gv {}", env!("CARGO_PKG_VERSION"))
         );
-        assert!(HELP.contains("--version"));
+        assert!(help().contains("--version"));
     }
 
     #[test]
@@ -260,7 +275,7 @@ mod tests {
             "project", "ssh", "refresh", "--iap", "list", "projects", "resolve", "exec", "cp",
             "tunnel", "--detach", "--all",
         ] {
-            assert!(HELP.contains(w) || agent::HELP.contains(w), "{w}");
+            assert!(help().contains(w) || agent::help().contains(w), "{w}");
         }
     }
 }

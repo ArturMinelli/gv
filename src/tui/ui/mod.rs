@@ -13,6 +13,7 @@ mod tunnel;
 
 use super::app::App;
 use super::theme::*;
+use crate::backend::provider::labels;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::widgets::{Block, BorderType, Padding, Paragraph};
@@ -68,7 +69,11 @@ pub fn draw(f: &mut Frame, a: &App) {
     .areas(inner);
 
     list::header(f, a, head);
-    let cur = list::input_line(f, &a.list, input, "type to filter  (name, zone, ip)");
+    let hint = format!(
+        "type to filter  (name, {}, ip)",
+        labels().region_col.to_lowercase()
+    );
+    let cur = list::input_line(f, &a.list, input, &hint);
     list::table(f, a, body);
     f.render_widget(Paragraph::new(st), status);
     hints::footer(f, a.picker.is_some(), a.iap, foot);

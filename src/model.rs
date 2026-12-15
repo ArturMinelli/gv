@@ -1,7 +1,7 @@
 //! Plain data types shared by `backend`, `tui` and `agent`. No I/O lives here.
 use serde::{Deserialize, Serialize};
 
-/// A GCP project as listed by `gcloud projects list`.
+/// A project as listed by the active provider (GCP: `gcloud projects list`).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Project {
     /// Project id (e.g. `my-app-123`); what gcloud's `--project` takes.
@@ -10,12 +10,12 @@ pub struct Project {
     pub name: String,
 }
 
-/// A Compute Engine VM instance. Also the JSON shape printed by `gv list`.
+/// A VM instance (GCP: Compute Engine). Also the JSON shape printed by `gv list`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Instance {
     /// Instance name.
     pub name: String,
-    /// Zone name (e.g. `us-central1-a`).
+    /// Location name, a zone for GCP (e.g. `us-central1-a`).
     pub zone: String,
     /// GCE status: `RUNNING`, `TERMINATED`, ...
     pub status: String,
@@ -30,9 +30,9 @@ pub struct Instance {
 /// What to do with a chosen VM.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
-    /// Plain `gcloud compute ssh`.
+    /// Plain ssh to the VM.
     Ssh,
-    /// `gcloud compute ssh --tunnel-through-iap` (Identity-Aware Proxy).
+    /// Ssh through the provider's alternate transport (GCP: IAP).
     SshIap,
 }
 

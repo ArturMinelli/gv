@@ -11,6 +11,7 @@
 //!
 //! [`run`] wires these together and returns the chosen action (or `None`) after restoring the terminal.
 mod app;
+pub(crate) use app::Banner;
 mod connect;
 mod demo;
 mod event_loop;

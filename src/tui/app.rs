@@ -1,5 +1,6 @@
 //! UI state and transitions. Pure: no backend calls, no threads.
 use super::tunnels::{Form, Forward, Tunnels};
+use crate::backend::provider::{current, labels};
 use crate::backend::tunnel::Tunnel;
 use crate::model::{Action, Instance, Project};
 use crate::search;
@@ -97,8 +98,11 @@ impl Banner {
     pub fn from_raw(raw: &str, cached: bool) -> Banner {
         let l = raw.to_lowercase();
         let has = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
-        if crate::backend::errors::is_auth(raw) {
-            Banner::new("Sign-in needed", "run `gcloud auth login`, then ^r")
+        if crate::backend::provider::is_auth(raw) {
+            Banner::new(
+                "Sign-in needed",
+                format!("run `{}`, then ^r", labels().auth_cmd),
+            )
         } else if has(&[
             "network",
             "resolve",
@@ -113,9 +117,9 @@ impl Banner {
             } else {
                 "check your connection; ^r to reload"
             };
-            Banner::new("Can't reach Google Cloud", hint)
+            Banner::new(format!("Can't reach {}", labels().cloud), hint)
         } else {
-            let f = crate::backend::errors::friendly(raw);
+            let f = crate::backend::provider::friendly(raw);
             Banner::new(f.title, f.hint)
         }
     }
@@ -480,15 +484,12 @@ impl App {
             let st = i.status.to_lowercase();
             Some(Banner::new(
                 format!("{n} is {st}"),
-                format!(
-                    "start it first: `gcloud compute instances start {n} --zone {}`",
-                    i.zone
-                ),
+                format!("start it first: `{}`", current().start_hint(n, &i.zone)),
             ))
         } else if a == Action::Ssh && i.ip.is_none() {
             Some(Banner::new(
                 format!("{n} has no external IP"),
-                "press ^t to try via IAP",
+                format!("press ^t to try via {}", labels().transport),
             ))
         } else {
             None
@@ -800,6 +801,7 @@ pub mod tests {
             pid: 1,
             started: 1,
             detached: true,
+            provider: "gcp".into(),
         }
     }
 

@@ -1,11 +1,12 @@
 //! Non-interactive CLI for agents: JSON on stdout, JSON errors on stderr, no TUI, no tty.
 //!
-//! Commands: `list`, `projects`, `resolve`, `exec`, `cp`, `tunnel`. Exit codes are documented in [`HELP`].
+//! Commands: `list`, `projects`, `resolve`, `exec`, `cp`, `tunnel`. Exit codes are documented in [`help`].
 //! Never prompts, except `tunnel stop VM` with several tunnels when stdin and stdout are terminals;
 //! auth failures exit 5. The `tunnel` command lives in the private `tunnel` submodule.
 //! User-supplied vm and project names are validated (`[a-z0-9][a-z0-9._-]*`) and `cp` paths
 //! starting with `-` are rejected before gcloud runs.
 //! Side effects: reads/writes the cache, spawns gcloud (ssh/scp for `exec`/`cp`, ssh -L for `tunnel`).
+use crate::backend::provider::labels;
 use crate::{
     backend,
     model::{GvError, Instance},
@@ -25,9 +26,12 @@ mod tunnel;
 use tunnel::TunnelArgs;
 
 /// Help text for the agent commands.
-pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
-  gv list [--project P] [--refresh]     JSON array of {name,zone,status,ip,internal_ip,machine_type}
-  gv projects [--refresh]               JSON array of {id,name}
+pub fn help() -> String {
+    let l = labels();
+    let (cli, scope, auth) = (l.cli, l.scope, l.auth_cmd);
+    format!("agent commands (no TUI, no tty needed; JSON on stdout):
+  gv list [--project P] [--refresh]     JSON array of {{name,zone,status,ip,internal_ip,machine_type}}
+  gv projects [--refresh]               JSON array of {{id,name}}
   gv resolve <query> [--project P]      JSON object of the one matching VM, plus \"project\"
   gv exec <vm> [--project P] [--timeout SECS (max 86400)] -- <cmd...>
                                         run cmd over non-interactive ssh; remote stdout/stderr pass
@@ -40,16 +44,17 @@ pub const HELP: &str = "agent commands (no TUI, no tty needed; JSON on stdout):
   gv tunnel list [--json]               forwards gv started: LOCAL REMOTE VM STATE AGE (table on a tty)
   gv tunnel stop PORT|VM|--all [--json] stop the forward on a local port, every forward to a VM, or all
   gv tunnel up <vm> <spec>              same as the start form, for VMs named list or stop
-P defaults to gcloud's current project. Data is read from the cache unless --refresh or the
+P defaults to {cli}'s current {scope}. Data is read from the cache unless --refresh or the
 cache is missing. resolve/list use fuzzy/substring match like `gv ssh`; an exact name wins.
 exec/cp/tunnel start need an exact VM name (fuzzy hits only appear as candidates on not_found)
 and re-fetch once if the VM is not found or not RUNNING in the cache. exec joins <cmd...>
 with spaces and the remote shell parses it, so pass one quoted string for pipes/redirects.
-Errors: one line of JSON on stderr: {\"error\":CODE,\"message\":...,\"candidates\":[...]?}
+Errors: one line of JSON on stderr: {{\"error\":CODE,\"message\":...,\"candidates\":[...]?}}
 exit codes: 0 ok | 1 generic (incl. timeout) | 2 usage | 3 not found | 4 ambiguous (see candidates)
-            5 auth (run `gcloud auth login`; never reauths interactively) | 6 VM not running
+            5 auth (run `{auth}`; never reauths interactively) | 6 VM not running
             exec: remote exit codes are passed through unchanged, so they can equal gv's own 1-6
-            tunnel: JSON or a plain line on stdout; a non-tty stdout implies --json";
+            tunnel: JSON or a plain line on stdout; a non-tty stdout implies --json")
+}
 
 /// Agent-CLI failure: becomes one JSON line on stderr ([`AgentError::json`]) and process exit `code`.
 #[derive(Debug)]
@@ -84,12 +89,8 @@ impl AgentError {
 /// Classify an anyhow error from backend code.
 fn lift(e: anyhow::Error) -> AgentError {
     let s = format!("{e:#}");
-    if backend::errors::is_auth(&s) {
-        err(
-            5,
-            "auth",
-            "gcloud credentials missing or expired; run `gcloud auth login`",
-        )
+    if backend::provider::is_auth(&s) {
+        err(5, "auth", auth_msg())
     } else if let Some(g) = e.downcast_ref::<GvError>() {
         err(1, "error", g.to_string())
     } else {
@@ -97,22 +98,24 @@ fn lift(e: anyhow::Error) -> AgentError {
     }
 }
 
+fn auth_msg() -> String {
+    let l = labels();
+    format!(
+        "{} credentials missing or expired; run `{}`",
+        l.cli, l.auth_cmd
+    )
+}
+
 fn one_line(s: &str) -> String {
-    let f = backend::errors::friendly(s);
+    let f = backend::provider::friendly(s);
     format!("{}: {}", f.title, f.hint)
 }
 
 fn auth() -> Result<(), AgentError> {
-    backend::ensure_auth(false).map_err(|_| {
-        err(
-            5,
-            "auth",
-            "gcloud credentials missing or expired; run `gcloud auth login`",
-        )
-    })
+    backend::ensure_auth(false).map_err(|_| err(5, "auth", auth_msg()))
 }
 
-/// A parsed agent command; see [`HELP`] for the meaning of each field.
+/// A parsed agent command; see [`help`] for the meaning of each field.
 #[derive(Debug, PartialEq, Subcommand)]
 #[command(disable_help_flag = true)]
 pub enum Cmd {
@@ -245,10 +248,14 @@ fn project_of(p: Option<String>) -> Result<String, AgentError> {
         err(
             1,
             "no_project",
-            "no project: pass --project or run `gcloud config set project ID`",
+            format!(
+                "no {}: pass --project or run `{}`",
+                labels().scope,
+                labels().set_scope_cmd
+            ),
         )
     })?;
-    check_name(&p, "project")?; // rejects `--project=-x` before it can reach gcloud argv
+    check_name(&p, labels().scope)?; // rejects `--project=-x` before it can reach gcloud argv
     Ok(p)
 }
 
@@ -291,11 +298,6 @@ fn running(i: &Instance) -> Result<(), AgentError> {
 
 /// Upper bound for `exec --timeout`; keeps `Instant + Duration` far from overflow.
 const MAX_TIMEOUT_SECS: u64 = 86_400;
-const SSH_FLAGS: [&str; 2] = ["--quiet", "--verbosity=error"];
-// Note: gcloud itself emits `-o StrictHostKeyChecking=yes|no` BEFORE `--ssh-flag` values and ssh
-// keeps the first value, so this flag is effectively ignored: gcloud's own policy decides (verified
-// with `gcloud compute ssh --dry-run`). Kept as a harmless hint; it never weakens `yes`.
-const HOST_KEY: &str = "-oStrictHostKeyChecking=accept-new";
 
 fn check_name(s: &str, what: &str) -> Result<(), AgentError> {
     backend::name_ok(s)
@@ -320,26 +322,10 @@ fn exec(
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
-    check_name(&i.zone, "zone")?;
+    check_name(&i.zone, &labels().region_col.to_lowercase())?;
     running(&i)?;
-    let (command, project_flag, host_key) = (
-        format!("--command={}", cmd.join(" ")),
-        format!("--project={p}"),
-        format!("--ssh-flag={HOST_KEY}"),
-    );
-    let mut c =
-        backend::gcloud_command(&["compute", "ssh", &i.name, "--zone", &i.zone, &project_flag]);
-    c.args(SSH_FLAGS).args([
-        host_key.as_str(),
-        command.as_str(),
-        "--",
-        "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=20",
-    ]);
-    run_child(c, timeout)
+    let prov = backend::active().map_err(lift)?;
+    run_child(prov.exec_cmd(&p, &i, &cmd.join(" ")), timeout)
 }
 
 fn run_child(mut c: Command, timeout: Option<u64>) -> Result<i32, AgentError> {
@@ -394,7 +380,7 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
-    check_name(&i.zone, "zone")?;
+    check_name(&i.zone, &labels().region_col.to_lowercase())?;
     running(&i)?;
     // a local `a:b` would be read as host `a`; `./` keeps it local (absolute paths are already safe)
     let fix = |s: &str, r: Option<(&str, &str)>| match r {
@@ -402,18 +388,8 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
         None if s.contains(':') && !s.starts_with('/') => format!("./{s}"),
         None => s.to_string(),
     };
-    let (project_flag, host_key) = (format!("--project={p}"), format!("--scp-flag={HOST_KEY}"));
-    let mut c = backend::gcloud_command(&[
-        "compute",
-        "scp",
-        "--recurse",
-        "--zone",
-        &i.zone,
-        &project_flag,
-    ]);
-    c.args(SSH_FLAGS)
-        .args([host_key, fix(src, rs), fix(dst, rd)]);
-    run_child(c, None)
+    let prov = backend::active().map_err(lift)?;
+    run_child(prov.cp_cmd(&p, &i, &fix(src, rs), &fix(dst, rd)), None)
 }
 
 fn out(v: &Value) {
