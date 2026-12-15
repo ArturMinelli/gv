@@ -8,9 +8,9 @@ use super::connect::{
     tail_detail,
 };
 use super::refresh::{paint_cache, refresh, start_tunnel};
+use super::setup::Setup;
 use super::{Pick, restore, ui};
 use crate::backend;
-use crate::backend::provider::is_auth;
 use crate::model::Action;
 use anyhow::Result;
 use crossterm::event::{self, Event};
@@ -49,7 +49,7 @@ pub(super) fn event_loop(
     rx: &Receiver<Msg>,
     demo: bool,
 ) -> Result<Option<Pick>> {
-    let (mut authed, mut attempt, mut pid) = (false, 0u64, Arc::new(AtomicU32::new(0)));
+    let (mut attempt, mut pid) = (0u64, Arc::new(AtomicU32::new(0)));
     let mut polled = Instant::now();
     let mut fresh: Option<(String, Vec<String>)> = None; // dry-run argv whose probe failed: a retry reuses it
     let mut ready: Vec<String> = vec![]; // ssh argv for the direct handoff
@@ -102,6 +102,18 @@ pub(super) fn event_loop(
                     });
                 }
                 Cmd::Refresh => refresh(app, tx, demo, true, false),
+                Cmd::Login if demo => {}
+                Cmd::Login => {
+                    // leave the TUI so the login can prompt on the tty, then reload
+                    restore();
+                    let r = backend::ensure_auth(true);
+                    *term = ratatui::init();
+                    app.pinned = false;
+                    app.err = r
+                        .err()
+                        .map(|e| Banner::from_raw(&format!("{e:#}"), app.loaded));
+                    refresh(app, tx, demo, true, false);
+                }
                 Cmd::Tunnel(f) if demo => app.tunnels.fail(
                     f.local,
                     Banner::new("Demo mode", "tunnels are not started in --demo"),
@@ -112,31 +124,29 @@ pub(super) fn event_loop(
                         let _ = backend::tunnel::stop(local);
                     }
                 }
-                Cmd::Cloud => {
-                    use backend::provider::{forced, labels, next, save};
-                    match (demo, forced(), next()) {
-                        (true, ..) => app.note = Some("✕ Demo mode has one cloud".into()),
-                        (_, Some(_), _) => {
-                            app.note = Some("✕ GV_PROVIDER is set; unset it to switch".into())
+                Cmd::Cloud => match (demo, backend::provider::forced()) {
+                    (true, _) => app.note = Some("✕ Demo mode has one cloud".into()),
+                    (_, Some(_)) => {
+                        app.note = Some("✕ GV_PROVIDER is set; unset it to switch".into())
+                    }
+                    _ => app.setup = Some(Setup::detect(false)),
+                },
+                Cmd::Apply(..) if demo => app.setup = None,
+                Cmd::Apply(en, act) => {
+                    use backend::provider::{apply, current, labels};
+                    let same = current().id() == act && app.project.is_some();
+                    apply(&en.iter().map(String::as_str).collect::<Vec<_>>(), &act);
+                    app.setup = None;
+                    if !same {
+                        let (reg, iap) = (std::mem::take(&mut app.tunnels.registry), app.iap);
+                        *app = App::new(backend::start_project(), "");
+                        (app.tunnels.registry, app.iap) = (reg, iap);
+                        paint_cache(app);
+                        if app.project.is_none() {
+                            app.open_picker();
                         }
-                        (_, _, None) => {
-                            app.note = Some(format!(
-                                "✕ Only {} is installed; add the aws or gcloud CLI to switch",
-                                labels().cloud
-                            ))
-                        }
-                        (_, _, Some(p)) => {
-                            save(p.id());
-                            let (reg, iap) = (std::mem::take(&mut app.tunnels.registry), app.iap);
-                            *app = App::new(backend::start_project(), "");
-                            (app.tunnels.registry, app.iap) = (reg, iap);
-                            paint_cache(app);
-                            if app.project.is_none() {
-                                app.open_picker();
-                            }
-                            refresh(app, tx, false, true, false);
-                            app.note = Some(format!("✓ Now using {}", p.labels().cloud));
-                        }
+                        refresh(app, tx, false, true, false);
+                        app.note = Some(format!("✓ Now using {}", labels().cloud));
                     }
                 }
                 Cmd::Switch(id) => {
@@ -191,7 +201,6 @@ pub(super) fn event_loop(
             app.tunnels.registry = backend::tunnel::list();
         }
 
-        let mut retry = false;
         while let Ok(m) = rx.try_recv() {
             if let Msg::Stage(id, s) = m {
                 if let Some(c) = app
@@ -237,12 +246,7 @@ pub(super) fn event_loop(
                 }
                 continue;
             }
-            let auth = match &m {
-                Msg::Vms(_, Err(e)) | Msg::Projects(Err(e)) => is_auth(e),
-                _ => false,
-            };
             app.apply(m);
-            retry |= auth && !authed;
         }
 
         // success flash shown: hand the terminal to ssh
@@ -270,19 +274,6 @@ pub(super) fn event_loop(
                 stage: Stage::Preparing,
                 ..c
             });
-        }
-
-        // auth failure: leave the TUI, let gcloud prompt on the tty, come back and retry once
-        if retry && !demo {
-            authed = true;
-            restore();
-            let r = backend::ensure_auth(true);
-            *term = ratatui::init();
-
-            app.err = r
-                .err()
-                .map(|e| Banner::from_raw(&format!("{e:#}"), app.loaded));
-            refresh(app, tx, demo, true, false);
         }
     }
 }

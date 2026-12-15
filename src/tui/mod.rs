@@ -16,6 +16,7 @@ mod connect;
 mod demo;
 mod event_loop;
 mod refresh;
+mod setup;
 mod theme;
 mod tunnels;
 mod ui;
@@ -28,6 +29,7 @@ use app::App;
 use demo::{demo_projects, demo_tunnels, demo_vms};
 use event_loop::event_loop;
 use refresh::refresh;
+use setup::Setup;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -41,6 +43,8 @@ pub struct Opts {
     pub demo: bool,
     /// Start with IAP tunneling selected.
     pub iap: bool,
+    /// Open the cloud setup screen first (`gv setup`); also opened when nothing is set up yet.
+    pub setup: bool,
 }
 
 /// What the user picked: action, project id, VM.
@@ -48,8 +52,12 @@ pub type Pick = (Action, String, Instance);
 
 /// Run the TUI. Returns the chosen action (terminal already restored), or None on quit.
 pub fn run(o: Opts) -> Result<Option<Pick>> {
+    // setup first: no cloud CLI may run (start_project asks gcloud) before the user confirms
+    let setup = o.setup || (!o.demo && backend::provider::needs_setup());
     let project = if o.demo {
         Some("demo-project".into())
+    } else if setup {
+        None
     } else {
         backend::start_project()
     };
@@ -64,24 +72,21 @@ pub fn run(o: Opts) -> Result<Option<Pick>> {
         app.tunnels.registry = demo_tunnels();
     } else {
         app.tunnels.registry = backend::tunnel::list();
-        refresh::paint_cache(&mut app);
-        let both = backend::provider::installed().len() > 1 && backend::saved_provider().is_none();
-        app.note = skill::hint()
-            .or_else(|| {
-                both.then(|| {
-                    format!(
-                        "using {}; ^g switches cloud",
-                        backend::provider::labels().cloud
-                    )
-                })
-            })
-            .map(|h| format!("{} {h}", theme::G_INFO));
+        if !setup {
+            refresh::paint_cache(&mut app);
+            app.note = skill::hint().map(|h| format!("{} {h}", theme::G_INFO));
+        }
     }
 
-    if app.project.is_none() || o.picker {
-        app.open_picker();
+    if setup {
+        app.projects_busy = false;
+        app.setup = Some(Setup::detect(backend::provider::needs_setup()));
+    } else {
+        if app.project.is_none() || o.picker {
+            app.open_picker();
+        }
+        refresh(&mut app, &tx, o.demo, true, false);
     }
-    refresh(&mut app, &tx, o.demo, true, false);
 
     // shortcut: SIGHUP/SIGTERM are not handled (no libc dep); the terminal is restored only on
     // normal exit or panic. Upgrade by adding a signal handler that calls `restore()`.

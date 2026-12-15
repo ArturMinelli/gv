@@ -52,9 +52,9 @@ Pressing `^t` (or `↵` after `gv ssh --iap`) opens the connecting screen:
 
 ### Getting started
 
-Install `gcloud`, the `aws` CLI, or both; gv uses whichever it finds, so an AWS-only machine never sees Google. With both installed it starts on Google Cloud and shows `^g AWS` in the footer to switch. `gv use` lists the clouds and what it found, `gv use aws` / `gv use gcp` saves your pick, and `gv use auto` goes back to detecting. With neither CLI, gv tells you where to install one (`gv --demo` works without any). Each cloud keeps its own cache, so switching never mixes projects.
+The first time you run `gv` it opens a short setup screen: it shows which of `gcloud` and `aws` it found, you tick the clouds you want gv to use and press enter. Nothing is assumed, and no login starts until you pick a cloud. Re-open it any time with `gv setup` or `^g` in the picker; `gv use aws` / `gv use gcp` switches the active cloud from the shell, and `gv use` lists what is enabled and installed. With neither CLI installed the screen shows where to get one (`gv --demo` works without any). Scripts and agent commands never see the screen and fall back to the installed CLIs. Each cloud keeps its own cache, so switching never mixes projects.
 
-Precedence: `GV_PROVIDER` env var (an unknown value is rejected with a usage error), then the saved pick, then detection. To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
+Precedence: `GV_PROVIDER` env var (an unknown value is rejected with a usage error), then the saved pick if it is still enabled, then the first enabled cloud, then the first installed one. To add one, see [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-provider).
 
 ## Requirements
 

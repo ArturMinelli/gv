@@ -320,3 +320,61 @@ fn unknown_provider_is_rejected() {
     assert!(stderr.contains("unknown provider"), "{stderr}");
     assert!(!sb.marker().exists());
 }
+
+/// Saved choice enabled=[aws], active=aws (what the setup screen writes after unticking Google):
+/// no command may touch `gcloud`, even though it is installed.
+#[test]
+fn gcp_disabled_in_setup_never_spawns_gcloud() {
+    let sb = Sandbox::new("gcp-off");
+    sb.aws("");
+    sb.gcloud();
+    let d = sb.path("cache/gv");
+    fs::create_dir_all(&d).unwrap();
+    set_mode(&d, 0o700);
+    for (f, v) in [
+        ("providers.json", r#"["aws"]"#),
+        ("provider.json", r#""aws""#),
+    ] {
+        fs::write(d.join(f), v).unwrap();
+        set_mode(&d.join(f), 0o600);
+    }
+    for args in [
+        &["list"][..],
+        &["projects"],
+        &["refresh"],
+        &["tunnel", "list"],
+    ] {
+        let out = sb.gv(args).env_remove("GV_PROVIDER").output().unwrap();
+        assert!(
+            !sb.marker().exists(),
+            "{args:?} ran gcloud: {}",
+            text(&out.stderr)
+        );
+    }
+}
+
+/// `gv refresh` reports an expired gcloud login; it never starts `gcloud auth login`.
+#[test]
+fn refresh_does_not_open_a_login() {
+    let sb = Sandbox::new("no-login");
+    sb.write_bin(
+        "gcloud",
+        &format!(
+            "#!/bin/sh\necho \"$*\" >> {}\necho 'Reauthentication required' >&2\nexit 1\n",
+            sb.path("gcloud.log").display()
+        ),
+    );
+    let out = sb
+        .gv(&["refresh"])
+        .env("GV_PROVIDER", "gcp")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("gcloud auth login"),
+        "{}",
+        text(&out.stderr)
+    );
+    let log = fs::read_to_string(sb.path("gcloud.log")).unwrap_or_default();
+    assert!(!log.contains("auth login"), "{log}");
+}

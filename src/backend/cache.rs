@@ -193,6 +193,24 @@ pub fn store_provider(id: &str) {
         store(&d.join("provider.json"), id);
     }
 }
+/// The clouds the user enabled (`providers.json` at the cache root): registered ids, deduped; `None` = never set up.
+pub fn saved_enabled() -> Option<Vec<String>> {
+    let (v, _) = load::<Vec<String>>(&dir()?.join("providers.json"))?;
+    let mut out: Vec<String> = vec![];
+    for id in v {
+        if provider::get(&id).is_some() && !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+/// Remember the enabled clouds (best-effort); unknown ids are dropped.
+pub fn store_enabled(ids: &[&str]) {
+    if let Some(d) = dir() {
+        let v: Vec<_> = ids.iter().filter(|i| provider::get(i).is_some()).collect();
+        store(&d.join("providers.json"), &v);
+    }
+}
 /// Where to start: the last project used in gv, else gcloud's active project.
 pub fn start_project() -> Option<String> {
     last_project().or_else(crate::backend::current_project)
@@ -289,6 +307,11 @@ mod tests {
         assert_eq!(saved_provider().as_deref(), Some("aws"));
         store_provider(""); // back to auto-detect
         assert!(saved_provider().is_none());
+        assert!(saved_enabled().is_none());
+        store_enabled(&["aws", "nope", "aws"]);
+        assert_eq!(saved_enabled(), Some(vec!["aws".to_string()]));
+        store_enabled(&[]);
+        assert!(saved_enabled().is_none());
         assert!(last_project().is_none());
         store_last_project("../bad"); // invalid names are never stored
         assert!(last_project().is_none());

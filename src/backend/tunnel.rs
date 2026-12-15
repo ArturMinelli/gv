@@ -811,12 +811,16 @@ mod tests {
 
     #[test]
     fn start_rejects_bad_names_before_touching_anything() {
+        // name rules are per provider: pin gcp so a parallel test's saved choice can't change them
+        let _g = cache::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("GV_PROVIDER", "gcp") };
         let mut bad = inst();
         bad.name = "Bad Name".into();
         let e = start("p", &bad, 5432, 5432, false, true).unwrap_err();
         assert!(e.to_string().contains("Invalid VM name"), "{e}");
         let e = start("Bad_Project", &inst(), 5432, 5432, false, true).unwrap_err();
         assert!(e.to_string().contains("Invalid project"), "{e}");
+        unsafe { std::env::remove_var("GV_PROVIDER") };
     }
 
     #[test]

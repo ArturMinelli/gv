@@ -7,6 +7,7 @@ mod connecting;
 mod hints;
 mod list;
 mod picker;
+mod setup;
 mod status;
 mod text;
 mod tunnel;
@@ -47,6 +48,11 @@ pub fn draw(f: &mut Frame, a: &App) {
         return;
     }
 
+    if let Some(s) = &a.setup {
+        setup::setup(f, s, area);
+        return;
+    }
+
     if let Some(c) = &a.connecting {
         connecting::connecting(f, a, c, area);
         return;
@@ -76,7 +82,8 @@ pub fn draw(f: &mut Frame, a: &App) {
     let cur = list::input_line(f, &a.list, input, &hint);
     list::table(f, a, body);
     f.render_widget(Paragraph::new(st), status);
-    hints::footer(f, a.picker.is_some(), a.iap, foot);
+    let login = a.err.as_ref().is_some_and(|b| b.auth);
+    hints::footer(f, a.picker.is_some(), a.iap, login, foot);
 
     if let Some(t) = &a.tunnels.form {
         tunnel::form(f, a, t, area);

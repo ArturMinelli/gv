@@ -1,4 +1,5 @@
 //! UI state and transitions. Pure: no backend calls, no threads.
+use super::setup::Setup;
 use super::tunnels::{Form, Forward, Tunnels};
 use crate::backend::provider::{current, labels};
 use crate::backend::tunnel::Tunnel;
@@ -83,6 +84,8 @@ pub struct Banner {
     pub hint: String,
     /// failed IAP attempt where plain ssh may still work: the failed screen's ↵ retries directly
     pub direct: bool,
+    /// the failure is an expired or missing sign-in: ^a offers to run the cloud's login
+    pub auth: bool,
 }
 
 impl Banner {
@@ -91,6 +94,7 @@ impl Banner {
             title: title.into(),
             hint: hint.into(),
             direct: false,
+            auth: false,
         }
     }
 
@@ -99,10 +103,13 @@ impl Banner {
         let l = raw.to_lowercase();
         let has = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
         if crate::backend::provider::is_auth(raw) {
-            Banner::new(
-                "Sign-in needed",
-                format!("run `{}`, then ^r", labels().auth_cmd),
-            )
+            Banner {
+                auth: true,
+                ..Banner::new(
+                    "Sign-in needed",
+                    format!("press ^a or run `{}`, then ^r", labels().auth_cmd),
+                )
+            }
         } else if has(&[
             "network",
             "resolve",
@@ -183,9 +190,13 @@ pub enum Cmd {
     Quit,
     Act(Action, Instance),
     Refresh,
+    /// ^a on a sign-in banner: leave the TUI, run the cloud's login on the tty, come back
+    Login,
     Switch(String),
-    /// ^g: move to the next installed cloud
+    /// ^g: open the cloud setup screen
     Cloud,
+    /// setup confirmed: (enabled cloud ids, cloud in use)
+    Apply(Vec<String>, String),
     Copy(String),
     /// user pressed Esc while connecting: the event loop kills the preflight
     Cancel,
@@ -217,6 +228,8 @@ pub struct App {
     pub connecting: Option<Connecting>,
     /// tunnel popups, registry snapshot and in-flight starts
     pub tunnels: Tunnels,
+    /// the cloud setup screen (first run, `^g`); owns the keyboard while open
+    pub setup: Option<Setup>,
 }
 
 impl App {
@@ -246,6 +259,7 @@ impl App {
             iap: false,
             connecting: None,
             tunnels: Tunnels::default(),
+            setup: None,
         }
     }
 
@@ -386,6 +400,15 @@ impl App {
             return Cmd::Quit;
         }
 
+        if let Some(mut s) = self.setup.take() {
+            if k.code == KeyCode::Esc {
+                return if s.first { Cmd::Quit } else { Cmd::None }; // not first: dropped = closed
+            }
+            let cmd = s.key(k);
+            self.setup = Some(s);
+            return cmd;
+        }
+
         if let Some(c) = self.connecting.as_ref().filter(|c| c.failed.is_some()) {
             let direct = c.direct_retry();
             let cmd = match k.code {
@@ -455,6 +478,7 @@ impl App {
                 Cmd::Refresh
             }
             KeyCode::Char('g') if ctrl => Cmd::Cloud,
+            KeyCode::Char('a') if ctrl && self.err.as_ref().is_some_and(|b| b.auth) => Cmd::Login,
             KeyCode::Char('o') if ctrl => self.open_tunnel(),
             KeyCode::Char('l') if ctrl => {
                 self.tunnels.card = Some(0);
@@ -572,6 +596,18 @@ pub mod tests {
         );
         a.set_projects(vec![proj("p1"), proj("p2")]);
         a
+    }
+
+    #[test]
+    fn ctrl_a_logs_in_only_on_a_sign_in_banner() {
+        let mut a = app();
+        let ctrl = KeyModifiers::CONTROL;
+        assert_eq!(press(&mut a, KeyCode::Char('a'), ctrl), Cmd::None);
+        a.err = Some(Banner::new("Can't reach", "x"));
+        assert_eq!(press(&mut a, KeyCode::Char('a'), ctrl), Cmd::None);
+        a.err = Some(Banner::from_raw("invalid_grant: token expired", false));
+        assert!(a.err.as_ref().unwrap().auth);
+        assert_eq!(press(&mut a, KeyCode::Char('a'), ctrl), Cmd::Login);
     }
 
     fn press(a: &mut App, c: KeyCode, m: KeyModifiers) -> Cmd {

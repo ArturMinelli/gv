@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ## [Unreleased]
 
 ### Added
-- Auto-detect the cloud from the installed CLI (an AWS-only machine no longer defaults to Google), `gv use [gcp|aws|auto]` to view or save the choice, `^g` in the TUI to switch live, the cloud name in the header, and install instructions when no CLI is found.
+- First-run setup screen in the TUI (`gv setup` re-opens it, `^g` too): choose which clouds gv uses, with installed CLIs detected for you. `gv use [gcp|aws|auto]` shows or switches the active cloud and marks enabled ones; the cloud name shows in the header; install instructions appear when no CLI is found. Scripts and agent commands fall back to the installed CLIs.
 - `GV_PROVIDER` env var selects the cloud provider (default `gcp`; an unknown value is rejected with a usage error).
 - Added AWS provider (listing and auth only, `GV_PROVIDER=aws`).
 
