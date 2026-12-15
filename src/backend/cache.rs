@@ -28,15 +28,25 @@ const MAX_FIELD: usize = 128;
 /// real directory (not a symlink) owned by our real uid and not group/other writable (a laxer
 /// mode of our own directory is repaired to `0700`). `None` (cache disabled) otherwise.
 fn dir() -> Option<PathBuf> {
+    let d = base()?;
+    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
+    fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
+}
+
+/// [`dir`]'s path without creating anything.
+fn base() -> Option<PathBuf> {
     let uid = fsutil::my_uid();
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let xdg = std::env::var_os("XDG_CACHE_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .filter(|p| fs::metadata(p).ok().is_none_or(|m| m.uid() == uid)); // missing: created below
-    let d = xdg.or_else(|| home.map(|h| h.join(".cache")))?.join("gv");
-    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(&d);
-    fsutil::private_dir(&d, uid).then_some(d)
+        .filter(|p| fs::metadata(p).ok().is_none_or(|m| m.uid() == uid)); // missing: created by `dir`
+    Some(xdg.or_else(|| home.map(|h| h.join(".cache")))?.join("gv"))
+}
+
+/// [`dir`] for pure reads (the saved cloud is read on every `active()`): never creates the cache.
+fn existing_dir() -> Option<PathBuf> {
+    base()?.exists().then(dir)?
 }
 
 /// `<cache>/gv/tunnels` for tunnel registry and log files; created and trust-checked like [`dir`].
@@ -65,7 +75,25 @@ fn here() -> Option<PathBuf> {
 
 /// Serializes tests that set the process-global `XDG_CACHE_HOME`.
 #[cfg(test)]
-pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Test guard: holds [`ENV_LOCK`] and forces `GV_PROVIDER=gcp`, so wording/rules can't depend on a parallel test's saved cloud.
+#[cfg(test)]
+pub(crate) struct PinGcp(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+#[cfg(test)]
+impl PinGcp {
+    pub(crate) fn new() -> Self {
+        let g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe { std::env::set_var("GV_PROVIDER", "gcp") };
+        PinGcp(g)
+    }
+}
+#[cfg(test)]
+impl Drop for PinGcp {
+    fn drop(&mut self) {
+        unsafe { std::env::remove_var("GV_PROVIDER") };
+    }
+}
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path) -> Option<(T, Duration)> {
     let (bytes, meta) = fsutil::read_private(path, MAX_FILE)?;
@@ -183,7 +211,7 @@ pub fn store_last_project(id: &str) {
 }
 /// The cloud chosen with `gv use` or `^g` (`provider.json` at the cache root, shared by all clouds).
 pub fn saved_provider() -> Option<String> {
-    load::<String>(&dir()?.join("provider.json"))
+    load::<String>(&existing_dir()?.join("provider.json"))
         .map(|(p, _)| p)
         .filter(|p| provider::get(p).is_some())
 }
@@ -195,7 +223,7 @@ pub fn store_provider(id: &str) {
 }
 /// The clouds the user enabled (`providers.json` at the cache root): registered ids, deduped; `None` = never set up.
 pub fn saved_enabled() -> Option<Vec<String>> {
-    let (v, _) = load::<Vec<String>>(&dir()?.join("providers.json"))?;
+    let (v, _) = load::<Vec<String>>(&existing_dir()?.join("providers.json"))?;
     let mut out: Vec<String> = vec![];
     for id in v {
         if provider::get(&id).is_some() && !out.contains(&id) {
@@ -375,7 +403,10 @@ mod tests {
         assert_eq!(fs::metadata(&g).unwrap().mode() & 0o777, 0o700);
         let moved = d.join("moved");
         fs::rename(&g, &moved).unwrap();
-        std::os::unix::fs::symlink(&moved, &g).unwrap();
+        // a parallel test that doesn't take ENV_LOCK may recreate `g` in this window; clear and retry
+        while std::os::unix::fs::symlink(&moved, &g).is_err() {
+            let _ = fs::remove_dir_all(&g);
+        }
         assert!(cached_projects().is_none());
         store_projects(&p); // no-op, never panics
         assert!(fs::symlink_metadata(&g).unwrap().file_type().is_symlink());

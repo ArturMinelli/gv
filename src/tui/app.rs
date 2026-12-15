@@ -712,6 +712,7 @@ pub mod tests {
 
     #[test]
     fn actions() {
+        let _pin = crate::backend::cache::PinGcp::new();
         let mut a = app();
         press(&mut a, KeyCode::Char('j'), KeyModifiers::CONTROL);
 
@@ -762,6 +763,7 @@ pub mod tests {
 
     #[test]
     fn classify_errors() {
+        let _pin = crate::backend::cache::PinGcp::new();
         assert_eq!(
             Banner::from_raw("invalid_grant: token expired", false).title,
             "Sign-in needed"
