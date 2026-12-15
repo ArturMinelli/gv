@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 - `GV_PROVIDER` env var selects the cloud provider (default `gcp`; an unknown value currently falls back to the first registered provider).
+- Added AWS provider (listing and auth only, `GV_PROVIDER=aws`).
 
 ### Changed
 - Internal: cloud access moved behind a `Provider` trait (`src/backend/provider.rs`), with GCP as the only implementation. No user-visible change for GCP.

@@ -111,6 +111,14 @@ fn one_line(s: &str) -> String {
     format!("{}: {}", f.title, f.hint)
 }
 
+/// Refuses connect commands (exec, cp, tunnel) while the active provider is listing-only.
+fn connect_ok() -> Result<(), AgentError> {
+    backend::active()
+        .map_err(lift)?
+        .connect_ok()
+        .map_err(|e| lift(e.into()))
+}
+
 fn auth() -> Result<(), AgentError> {
     backend::ensure_auth(false).map_err(|_| err(5, "auth", auth_msg()))
 }
@@ -319,6 +327,7 @@ fn exec(
         ));
     }
     let p = project_of(project)?;
+    connect_ok()?;
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
@@ -377,6 +386,7 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
             ));
         }
     }
+    connect_ok()?;
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;

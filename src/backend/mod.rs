@@ -13,6 +13,7 @@
 //! [`GvError`](crate::model::GvError) that can be recovered with `downcast_ref`.
 
 mod actions;
+mod aws;
 mod cache;
 pub mod errors;
 pub(crate) mod fsutil;
@@ -37,7 +38,8 @@ pub use cache::{
     store_projects,
 };
 // cloud calls, forwarded to the active provider
-pub use gcloud::{scrub_locale, secret_file_warning};
+pub use gcloud::secret_file_warning;
+pub use proc::scrub_locale;
 
 /// Projects from the active provider.
 pub fn fetch_projects() -> Result<Vec<Project>> {

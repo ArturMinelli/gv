@@ -53,6 +53,7 @@ Every cloud sits behind the `Provider` trait in `src/backend/provider.rs`. GCP (
 8. JSON: keep the `Instance` and `Project` keys stable. Map your provider's equivalents onto them (for example, a region or availability zone into `zone`, your machine size into `machine_type`).
 9. Never branch on the provider id in `src/tui` or `src/agent`. Differences go through `Provider` or `Labels`.
 10. Tests: add friendly-error tests with representative stderr, as `gcloud.rs` does for `is_auth` and `final_error`, plus a registry check in `provider.rs`.
+11. Listing-only first: override `connect_ok` to return `Err` (see `aws.rs`). Every connect call site checks it before anything runs, so the trait defaults (`Command::new("false")` and the like) are never reached. Remove the gate only when the connect methods are really implemented.
 
 Multi-provider UI (a `--provider` flag, a provider picker) is not built yet; it arrives with the second provider.
 

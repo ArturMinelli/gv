@@ -1,8 +1,9 @@
 //! The cloud behind gv. Each provider is a unit struct registered in [`all`]; [`active`] picks
 //! one by the `GV_PROVIDER` env var (default `gcp`).
+use crate::backend::aws::Aws;
 use crate::backend::errors::Friendly;
 use crate::backend::gcloud::Gcp;
-use crate::model::{Instance, Project, Usage};
+use crate::model::{GvError, Instance, Project, Usage};
 use crate::tui::Banner;
 use anyhow::Result;
 use std::{process::Command, sync::atomic::AtomicU32};
@@ -55,51 +56,86 @@ pub trait Provider: Sync {
     fn is_auth(&self, stderr: &str) -> bool;
     /// True when `s` is a safe project or instance name (never starts with `-`).
     fn name_ok(&self, s: &str) -> bool;
+    /// Gate for the connect side: `Err` while the provider can only list. Connect call sites must check it first.
+    fn connect_ok(&self) -> Result<(), GvError> {
+        Ok(())
+    }
     /// Asks the CLI for the ssh argv of VM `i` (`alt` = the proxied transport); Ok(None) = use the
     /// fallback flow. The result is not checked: the caller must run `argv_ok` before caching or running it.
     fn ssh_resolve(
         &self,
-        p: &str,
-        i: &Instance,
-        alt: bool,
-        pid: &AtomicU32,
-    ) -> Result<Option<Vec<String>>, String>;
-    /// The CLI's interactive ssh command for VM `i`.
-    fn ssh_fallback(&self, p: &str, i: &Instance, alt: bool) -> Command;
+        _p: &str,
+        _i: &Instance,
+        _alt: bool,
+        _pid: &AtomicU32,
+    ) -> Result<Option<Vec<String>>, String> {
+        Err(format!("not supported by {} yet", self.id()))
+    }
+    /// The CLI's interactive ssh command for VM `i`. Default is a no-op `false`: only reachable past [`Provider::connect_ok`].
+    fn ssh_fallback(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
+        Command::new("false")
+    }
     /// [`Provider::ssh_fallback`] that attaches to the ssh master the preflight opened.
-    fn ssh_attach(&self, p: &str, i: &Instance, alt: bool) -> Command;
+    fn ssh_attach(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
+        Command::new("false")
+    }
     /// [`Provider::ssh_fallback`] that opens the ssh master (non-interactive `true`).
-    fn ssh_warm(&self, p: &str, i: &Instance, alt: bool) -> Command;
+    fn ssh_warm(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
+        Command::new("false")
+    }
     /// True when the ProxyCommand `words` is allowed. Fail-closed: a provider that declares nothing rejects all.
     fn proxy_ok(&self, _words: &[String]) -> bool {
         false
     }
-    /// Runs `cmd` (one joined string) on VM `i` over non-interactive ssh.
-    fn exec_cmd(&self, p: &str, i: &Instance, cmd: &str) -> Command;
-    /// Copies `src` to `dst` (already fixed up by the caller; one side is `<vm>:<path>`).
-    fn cp_cmd(&self, p: &str, i: &Instance, src: &str, dst: &str) -> Command;
+    /// Runs `cmd` (one joined string) on VM `i` over non-interactive ssh. Default: no-op `false` (see [`Provider::ssh_fallback`]).
+    fn exec_cmd(&self, _p: &str, _i: &Instance, _cmd: &str) -> Command {
+        Command::new("false")
+    }
+    /// Copies `src` to `dst` (already fixed up by the caller; one side is `<vm>:<path>`). Default: no-op `false`.
+    fn cp_cmd(&self, _p: &str, _i: &Instance, _src: &str, _dst: &str) -> Command {
+        Command::new("false")
+    }
     /// Shell command that starts the stopped VM `vm` in `zone`.
-    fn start_hint(&self, vm: &str, zone: &str) -> String;
-    /// Forwards `local` to `remote` on VM `i`, staying in the foreground until killed.
-    fn tunnel_cmd(&self, p: &str, i: &Instance, local: u16, remote: u16, alt: bool) -> Command;
+    fn start_hint(&self, _vm: &str, _zone: &str) -> String {
+        String::new()
+    }
+    /// Forwards `local` to `remote` on VM `i`, staying in the foreground until killed. Default: no-op `false`.
+    fn tunnel_cmd(
+        &self,
+        _p: &str,
+        _i: &Instance,
+        _local: u16,
+        _remote: u16,
+        _alt: bool,
+    ) -> Command {
+        Command::new("false")
+    }
     /// The argument that identifies a forward's process; `is_alive` looks for it exactly.
-    fn tunnel_marker(&self, local: u16, remote: u16) -> String;
+    fn tunnel_marker(&self, _local: u16, _remote: u16) -> String {
+        String::new()
+    }
     /// Banner for a failed ssh session with exit `code`; None = not a failure.
     fn classify(
         &self,
-        i: &Instance,
-        alt: bool,
-        direct_ok: bool,
-        code: Option<i32>,
-        stderr: &str,
-    ) -> Option<Banner>;
+        _i: &Instance,
+        _alt: bool,
+        _direct_ok: bool,
+        _code: Option<i32>,
+        _stderr: &str,
+    ) -> Option<Banner> {
+        None
+    }
     /// True when `e` must not be retried with a fresh resolve.
-    fn final_error(&self, e: &str) -> bool;
+    fn final_error(&self, _e: &str) -> bool {
+        true
+    }
     /// Stderr lines that `tail_detail` drops.
-    fn noise(&self) -> &'static [&'static str];
+    fn noise(&self) -> &'static [&'static str] {
+        &[]
+    }
 }
 
-static ALL: &[&dyn Provider] = &[&Gcp];
+static ALL: &[&dyn Provider] = &[&Gcp, &Aws];
 
 /// Every registered provider.
 pub fn all() -> &'static [&'static dyn Provider] {
@@ -166,6 +202,8 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len());
         assert_eq!(get("gcp").map(|p| p.id()), Some("gcp"));
+        assert_eq!(get("aws").map(|p| p.id()), Some("aws"));
+        assert_eq!(all()[0].id(), "gcp"); // gcp stays the default
         assert!(get("nope").is_none());
     }
 

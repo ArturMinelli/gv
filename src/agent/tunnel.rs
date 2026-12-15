@@ -1,5 +1,7 @@
 //! `gv tunnel`: start, list and stop the port forwards in [`backend::tunnel`]'s registry.
-use super::{AgentError, auth, check_name, err, lift, out, project_of, resolve_vm, running};
+use super::{
+    AgentError, auth, check_name, connect_ok, err, lift, out, project_of, resolve_vm, running,
+};
 use crate::backend::provider::labels;
 use crate::backend::{
     self,
@@ -127,6 +129,7 @@ fn start(vm: &str, spec: &str, a: &TunnelArgs, json: bool) -> Result<i32, AgentE
     let (local, remote) =
         backend::tunnel::parse_ports(spec).map_err(|e| err(2, "usage", e.to_string()))?;
     let p = project_of(a.project.clone())?;
+    connect_ok()?;
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;

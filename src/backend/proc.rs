@@ -1,5 +1,7 @@
 //! Process helpers shared by the TUI preflight and the agent CLI.
 
+use crate::model::GvError;
+use anyhow::Result;
 use std::{
     io::Read,
     os::unix::process::CommandExt,
@@ -8,8 +10,93 @@ use std::{
         atomic::{AtomicU32, Ordering},
         mpsc::{Receiver, channel},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
+
+/// Most bytes read from each CLI pipe.
+const MAX_OUT: u64 = 32 << 20;
+
+/// Names a provider's CLI in the errors [`run_capture`] raises.
+pub(super) struct Cli {
+    /// Binary name, e.g. `gcloud`.
+    pub bin: &'static str,
+    /// Hint shown when the binary is missing.
+    pub install: &'static str,
+    /// Cloud name for the timeout hint, e.g. `Google Cloud`.
+    pub cloud: &'static str,
+}
+
+pub(super) fn gv_err(title: &str, hint: &str) -> anyhow::Error {
+    GvError {
+        title: title.into(),
+        hint: hint.into(),
+    }
+    .into()
+}
+
+/// Spawn failure -> friendly error (a missing binary gets its own message).
+pub(super) fn spawn_err(e: std::io::Error, cli: &Cli) -> anyhow::Error {
+    if e.kind() == std::io::ErrorKind::NotFound {
+        gv_err(&format!("{} not found", cli.bin), cli.install)
+    } else {
+        gv_err(&format!("Could not run {}", cli.bin), &e.to_string())
+    }
+}
+
+/// Drain a child pipe on a thread so a chatty CLI can't deadlock on a full pipe.
+pub(super) fn drain(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let mut r = pipe.take(MAX_OUT);
+        let _ = r.read_to_end(&mut b);
+        let _ = std::io::copy(&mut r.into_inner(), &mut std::io::sink()); // keep draining so the child never blocks
+        b
+    })
+}
+
+/// Run `c` to completion, killed after `timeout`. Never prompts (stdin is null).
+/// Returns (success, stdout, stderr).
+pub(super) fn run_capture(
+    mut c: Command,
+    timeout: Duration,
+    cli: &Cli,
+) -> Result<(bool, String, String)> {
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().map_err(|e| spawn_err(e, cli))?;
+    let (ho, he) = (
+        drain(child.stdout.take().unwrap()),
+        drain(child.stderr.take().unwrap()),
+    );
+    let start = Instant::now();
+    let status = loop {
+        if let Some(s) = child.try_wait()? {
+            break s;
+        }
+        if start.elapsed() > timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(gv_err(
+                &format!("{} timed out", cli.bin),
+                &format!(
+                    "No response from {}. Check your network/VPN and try again",
+                    cli.cloud
+                ),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    };
+    let out = String::from_utf8_lossy(&ho.join().unwrap_or_default()).into_owned();
+    let err = String::from_utf8_lossy(&he.join().unwrap_or_default()).into_owned();
+    Ok((status.success(), out, err))
+}
+
+/// ssh forwards LANG/LC_* (SendEnv); VMs often lack pt_BR, so bash spams setlocale warnings. A CLI -o can't clear it (config wins), so scrub the env.
+pub fn scrub_locale(c: &mut Command) {
+    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("LC_")) {
+        c.env_remove(k);
+    }
+    c.env("LANG", "C.UTF-8");
+}
 
 /// Value of the pid slot meaning "cancelled": set by `kill_preflight`, honored by `capture`.
 pub const CANCELLED: u32 = u32::MAX;

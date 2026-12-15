@@ -1,17 +1,16 @@
-use super::proc::capture;
+use super::proc::{Cli, capture, gv_err, run_capture as proc_run, scrub_locale};
 use super::sshargv::{CONTROL_PERSIST, abs, control_path, split_shell};
 use crate::backend::errors::{Friendly, clean_line};
 use crate::backend::provider::{Labels, Provider};
-use crate::model::{GvError, Instance, Project};
+use crate::model::{Instance, Project};
 use crate::tui::Banner;
 use anyhow::Result;
 use serde::Deserialize;
 use std::{
-    io::Read,
     path::PathBuf,
     process::{Command, Stdio},
     sync::atomic::AtomicU32,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn home() -> PathBuf {
@@ -115,14 +114,6 @@ pub fn secret_env() -> Vec<(String, String)> {
         .collect()
 }
 
-/// ssh forwards LANG/LC_* (SendEnv); VMs often lack pt_BR, so bash spams setlocale warnings. A CLI -o can't clear it (config wins), so scrub the env.
-pub fn scrub_locale(c: &mut Command) {
-    for (k, _) in std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("LC_")) {
-        c.env_remove(k);
-    }
-    c.env("LANG", "C.UTF-8");
-}
-
 /// A `gcloud` [`Command`] with `args`, the secret env applied (from `~/.gcloud/secret`, mode 600 only), stdin closed
 /// and the locale scrubbed. Args are passed as argv (no shell), but callers must still reject
 /// option-looking user input. Spawning is up to the caller.
@@ -133,76 +124,24 @@ pub fn command(args: &[&str]) -> Command {
     c
 }
 
-/// Most bytes read from each gcloud pipe.
-const MAX_OUT: u64 = 32 << 20;
-
 const TIMEOUT: Duration = Duration::from_secs(60);
 
-fn gv_err(title: &str, hint: &str) -> anyhow::Error {
-    GvError {
-        title: title.into(),
-        hint: hint.into(),
-    }
-    .into()
-}
+const GCLOUD: Cli = Cli {
+    bin: "gcloud",
+    install: "Install the Google Cloud CLI and make sure `gcloud` is in your PATH",
+    cloud: "Google Cloud",
+};
 
 fn friendly_err(stderr: &str) -> anyhow::Error {
     let f = Gcp.friendly(stderr);
     gv_err(&f.title, &f.hint)
 }
 
-/// Spawn failure -> friendly error (gcloud not installed gets its own message).
-fn spawn_err(e: std::io::Error) -> anyhow::Error {
-    if e.kind() == std::io::ErrorKind::NotFound {
-        gv_err(
-            "gcloud not found",
-            "Install the Google Cloud CLI and make sure `gcloud` is in your PATH",
-        )
-    } else {
-        gv_err("Could not run gcloud", &e.to_string())
-    }
-}
-
-/// Drain a child pipe on a thread so a chatty gcloud can't deadlock on a full pipe.
-fn drain(pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let mut r = pipe.take(MAX_OUT);
-        let _ = r.read_to_end(&mut b);
-        let _ = std::io::copy(&mut r.into_inner(), &mut std::io::sink()); // keep draining so the child never blocks
-        b
-    })
-}
-
-/// Run a non-interactive gcloud: never prompts, killed after `timeout`. Returns (success, stdout, stderr).
+/// Non-interactive gcloud call (never prompts; see [`proc_run`]). Returns (success, stdout, stderr).
 fn run_capture(args: &[&str], timeout: Duration) -> Result<(bool, String, String)> {
     let mut c = command(args);
-    c.env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = c.spawn().map_err(spawn_err)?;
-    let (ho, he) = (
-        drain(child.stdout.take().unwrap()),
-        drain(child.stderr.take().unwrap()),
-    );
-    let start = Instant::now();
-    let status = loop {
-        if let Some(s) = child.try_wait()? {
-            break s;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(gv_err(
-                "gcloud timed out",
-                "No response from Google Cloud. Check your network/VPN and try again",
-            ));
-        }
-        std::thread::sleep(Duration::from_millis(30));
-    };
-    let out = String::from_utf8_lossy(&ho.join().unwrap_or_default()).into_owned();
-    let err = String::from_utf8_lossy(&he.join().unwrap_or_default()).into_owned();
-    Ok((status.success(), out, err))
+    c.env("CLOUDSDK_CORE_DISABLE_PROMPTS", "1");
+    proc_run(c, timeout, &GCLOUD)
 }
 
 /// Run gcloud capturing stdout; failures become `GvError` (friendly title + hint).
@@ -799,6 +738,8 @@ fn f(title: &str, hint: &str) -> Friendly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::proc::spawn_err;
+    use crate::model::GvError;
 
     #[test]
     fn login_only_when_interactive_on_a_tty() {
@@ -848,7 +789,7 @@ mod tests {
 
     #[test]
     fn gcloud_missing_is_friendly() {
-        let e = spawn_err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        let e = spawn_err(std::io::Error::from(std::io::ErrorKind::NotFound), &GCLOUD);
         assert_eq!(
             e.downcast_ref::<GvError>().unwrap().title,
             "gcloud not found"
