@@ -174,25 +174,8 @@ pub fn forced() -> Option<String> {
     std::env::var("GV_PROVIDER").ok().filter(|s| !s.is_empty())
 }
 
-/// The clouds the user enabled (registry order), else the installed ones.
-pub fn enabled() -> Vec<&'static dyn Provider> {
-    match super::cache::saved_enabled() {
-        Some(ids) => all()
-            .iter()
-            .copied()
-            .filter(|p| ids.iter().any(|i| i == p.id()))
-            .collect(),
-        None => installed(),
-    }
-}
-
-/// True on first run: nothing forced by env and no enabled set saved yet.
-pub fn needs_setup() -> bool {
-    forced().is_none() && super::cache::saved_enabled().is_none()
-}
-
-/// The provider to use: `GV_PROVIDER` (unknown id is a [`Usage`] error), else the saved choice if
-/// still enabled, else the first enabled, else the first installed, else `gcp`.
+/// The provider to use: `GV_PROVIDER` (unknown id is a [`Usage`] error), else the saved choice,
+/// else the first installed provider, else `gcp`.
 pub fn active() -> Result<&'static dyn Provider> {
     if let Some(id) = forced() {
         return get(&id).ok_or_else(|| {
@@ -204,47 +187,29 @@ pub fn active() -> Result<&'static dyn Provider> {
             .into()
         });
     }
-    let on = enabled();
-    Ok(super::cache::saved_provider()
-        .and_then(|id| on.iter().copied().find(|p| p.id() == id))
-        .or_else(|| on.first().copied())
+    Ok(saved()
+        .and_then(|id| get(&id))
         .or_else(|| installed().first().copied())
         .unwrap_or(all()[0]))
 }
 
-/// The provider a switch from the active one lands on: the next enabled one, wrapping.
+/// The provider a switch from the active one lands on: the next installed one, wrapping.
 pub fn next() -> Option<&'static dyn Provider> {
     let cur = current().id();
-    let v = enabled();
+    let v = installed();
     let at = v.iter().position(|p| p.id() == cur);
     v.get(at.map_or(0, |i| i + 1) % v.len().max(1))
         .copied()
         .filter(|p| p.id() != cur)
 }
 
-/// Persists the enabled set and the active cloud; `active` must be in `enabled`, invalid ids are ignored.
-pub fn apply(enabled: &[&str], active: &str) {
-    let ids: Vec<_> = enabled
-        .iter()
-        .copied()
-        .filter(|i| get(i).is_some())
-        .collect();
-    if ids.contains(&active) {
-        super::cache::store_enabled(&ids);
-        super::cache::store_provider(active);
-    }
+/// Remembers `id` (a registered id, or `""` for auto-detect) across runs.
+pub fn save(id: &str) {
+    super::cache::store_provider(id);
 }
 
-/// Remembers `id` as the active cloud (`""` = follow the enabled set); also enables it once a set is saved.
-pub fn save(id: &str) {
-    if let Some(mut ids) = super::cache::saved_enabled()
-        && get(id).is_some()
-        && !ids.iter().any(|i| i == id)
-    {
-        ids.push(id.to_string());
-        super::cache::store_enabled(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-    }
-    super::cache::store_provider(id);
+fn saved() -> Option<String> {
+    super::cache::saved_provider()
 }
 
 /// `Err` with install and sign-in help when the active provider's CLI is missing.
@@ -307,32 +272,6 @@ mod tests {
         assert_eq!(get("aws").map(|p| p.id()), Some("aws"));
         assert_eq!(all()[0].id(), "gcp"); // gcp stays the default
         assert!(get("nope").is_none());
-    }
-
-    #[test]
-    fn setup_enabled_apply_next() {
-        let _g = crate::backend::cache::ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("gv-prov-{}", std::process::id()));
-        unsafe {
-            std::env::set_var("XDG_CACHE_HOME", &d);
-            std::env::remove_var("GV_PROVIDER");
-        }
-        assert!(needs_setup());
-        apply(&["aws", "gcp"], "gcp");
-        assert!(!needs_setup());
-        let ids = |v: Vec<&dyn Provider>| v.iter().map(|p| p.id()).collect::<Vec<_>>();
-        assert_eq!(ids(enabled()), ["gcp", "aws"]); // registry order
-        assert_eq!(active().unwrap().id(), "gcp");
-        assert_eq!(next().unwrap().id(), "aws");
-        // never make aws active here: label-dependent tests in other threads read the same env
-        apply(&["gcp"], "aws"); // active outside the set: ignored
-        assert_eq!(active().unwrap().id(), "gcp");
-        apply(&["gcp"], "gcp");
-        assert_eq!(ids(enabled()), ["gcp"]);
-        assert!(next().is_none());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

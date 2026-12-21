@@ -26,8 +26,7 @@ usage:
   gv project         open on the {scope} picker
   gv ssh [--iap] [query]  pre-filtered picker; a single match connects at once
                      --iap tunnels through {long}
-  gv setup           choose which clouds gv uses (runs on first start)
-  gv use [gcp|aws|auto]  show or switch the cloud (auto = first enabled)
+  gv use [gcp|aws|auto]  show or switch the cloud (auto = whichever CLI is installed)
   gv refresh         refetch projects + instances into the cache
   gv skill install [--dir D]  install the agent skill (default ~/.claude/skills)
   gv skill print     print the agent skill (SKILL.md) to stdout
@@ -37,15 +36,26 @@ usage:
 agent (non-interactive, JSON): gv list|projects|resolve|exec|cp|tunnel  (see `gv help agent`)
 
 keys: enter ssh | ctrl-t ssh via {transport} | ctrl-o tunnel | ctrl-l tunnels
-      ctrl-g clouds | tab {scope} | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit"
+      ctrl-g switch cloud | tab {scope} | ctrl-y copy ip | ctrl-r refresh | ctrl-j/k or arrows move | esc quit"
     )
+}
+
+/// Run `f`; if it fails with an auth error, reauth on the tty and retry once.
+fn with_auth<T>(f: impl Fn() -> Result<T>) -> Result<T> {
+    match f() {
+        Err(e) if backend::provider::is_auth(&format!("{e:#}")) => {
+            backend::ensure_auth(true)?;
+            f()
+        }
+        r => r,
+    }
 }
 
 /// `gv refresh`: refetch projects and the current project's VMs into the cache.
 ///
-/// Writes the cache files. Never opens a login: an auth error is reported with the sign-in command.
+/// Writes the cache files; reauthenticates on the tty once if gcloud reports an auth error.
 fn refresh() -> Result<()> {
-    let projects = backend::fetch_projects()?;
+    let projects = with_auth(backend::fetch_projects)?;
     backend::store_projects(&projects);
 
     let Some(p) = backend::start_project() else {
@@ -59,7 +69,7 @@ fn refresh() -> Result<()> {
         return Ok(());
     };
 
-    let vms = backend::fetch_instances(&p)?;
+    let vms = with_auth(|| backend::fetch_instances(&p))?;
     backend::store_instances(&p, &vms);
     println!(
         "refreshed {} {}, {} VMs in {p}",
@@ -86,7 +96,6 @@ fn use_cloud(arg: Option<&str>) -> Result<()> {
         save(id);
     }
     let cur = active()?.id();
-    let on = backend::provider::enabled();
     for p in all() {
         let l = p.labels();
         let state = if p.installed() {
@@ -95,18 +104,13 @@ fn use_cloud(arg: Option<&str>) -> Result<()> {
             format!("{} not found, install: {}", l.cli, l.install_url)
         };
         let mark = if p.id() == cur { "●" } else { "○" };
-        let on = if on.iter().any(|e| e.id() == p.id()) {
-            "enabled"
-        } else {
-            "off"
-        };
-        println!("{mark} {:<4}{:<22}{on:<9}{state}", p.id(), l.cloud);
+        println!("{mark} {:<4}{:<22}{state}", p.id(), l.cloud);
     }
     if let Some(f) = forced() {
         println!("\nGV_PROVIDER={f} is set and wins over this choice; unset it to switch.");
     } else if arg.is_none() {
         println!(
-            "\nswitch with `gv use <id>` (or ctrl-g inside gv); `gv setup` picks which clouds are enabled"
+            "\nswitch with `gv use <id>` (or ctrl-g inside gv); `gv use auto` follows what is installed"
         );
     }
     Ok(())
@@ -155,8 +159,6 @@ enum Cmd {
     Project,
     /// refetch projects + instances into the cache
     Refresh,
-    /// choose which clouds gv uses
-    Setup,
     /// show the clouds gv found, or switch to one (gcp, aws or auto)
     Use { cloud: Option<String> },
     /// pre-filtered picker; a single match connects at once
@@ -204,9 +206,7 @@ fn run(args: Vec<String>) -> Result<i32> {
     let demo = cli.demo;
     if !demo && !matches!(cli.cmd, Some(Cmd::Help | Cmd::Skill(_) | Cmd::Use { .. })) {
         backend::active()?; // an unknown GV_PROVIDER is a usage error, not a confusing downstream one
-        if !backend::provider::needs_setup() {
-            backend::provider::ready()?; // missing CLI: say how to install it instead of a spawn error
-        }
+        backend::provider::ready()?; // missing CLI: say how to install it instead of a spawn error
     }
 
     let mut opts = tui::Opts {
@@ -214,7 +214,6 @@ fn run(args: Vec<String>) -> Result<i32> {
         query: String::new(),
         demo,
         iap: false,
-        setup: false,
     };
 
     match cli.cmd {
@@ -224,7 +223,6 @@ fn run(args: Vec<String>) -> Result<i32> {
             return Ok(0);
         }
         Some(Cmd::Refresh) => return refresh().map(|_| 0),
-        Some(Cmd::Setup) => opts.setup = true,
         Some(Cmd::Use { cloud }) => return use_cloud(cloud.as_deref()).map(|_| 0),
         Some(Cmd::Skill(SkillCmd::Print)) => {
             print!("{}", skill::SKILL);
@@ -253,12 +251,7 @@ fn run(args: Vec<String>) -> Result<i32> {
             // one match: skip the TUI
             let cached =
                 backend::start_project().and_then(|p| Some((backend::cached_instances(&p)?.0, p)));
-            if let (Some((vms, p)), false, false, false) = (
-                cached,
-                demo,
-                opts.query.is_empty(),
-                backend::provider::needs_setup(),
-            ) {
+            if let (Some((vms, p)), false, false) = (cached, demo, opts.query.is_empty()) {
                 match search::matches(&vms, &opts.query).as_slice() {
                     [one] => return connect(act, &p, one, false),
                     [] => anyhow::bail!(Usage(format!(

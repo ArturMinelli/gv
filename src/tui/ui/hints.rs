@@ -28,7 +28,7 @@ pub(super) fn hints(keys: &[(&str, &str)], max: usize) -> Line<'static> {
 }
 
 /// Bottom row of the main and picker views.
-pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, login: bool, r: Rect) {
+pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, r: Rect) {
     let l = labels();
     let transport = l.transport.to_lowercase();
     let ssh = if iap {
@@ -37,6 +37,7 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, login: bool, r: Rec
         "ssh".into()
     };
     // priority order: the tail is what gets dropped on narrow terminals
+    let other = crate::backend::provider::next().map(|p| p.labels().cloud_abbr);
     let keys: &[(&str, &str)] = if picker {
         &[("↵", "select"), ("↑↓", "move"), ("esc", "back")]
     } else {
@@ -47,14 +48,17 @@ pub(super) fn footer(f: &mut Frame, picker: bool, iap: bool, login: bool, r: Rec
             ("^l", "tunnels"),
             ("tab", l.scope),
             ("^y", "copy ip"),
-            ("^a", if login { "sign in" } else { "" }), // empty = hidden
             ("^r", "reload"),
-            ("^g", "clouds"),
+            ("^g", other.unwrap_or("")),
             ("esc", "quit"),
         ]
     };
+    let keys: Vec<_> = keys
+        .iter()
+        .copied()
+        .filter(|k| k.0 != "^g" || other.is_some())
+        .collect();
 
-    let keys: Vec<_> = keys.iter().copied().filter(|k| !k.1.is_empty()).collect();
     f.render_widget(Paragraph::new(hints(&keys, r.width as usize)), r);
 }
 
@@ -94,12 +98,5 @@ mod tests {
             "{s}"
         );
         assert!(render(&app(), 120, 16).contains("^r reload"));
-        assert!(!render(&app(), 120, 16).contains("^a"));
-        let mut a = app();
-        a.err = Some(crate::tui::app::Banner::from_raw(
-            "invalid_grant: token expired",
-            false,
-        ));
-        assert!(render(&a, 120, 16).contains("^a sign in"));
     }
 }
