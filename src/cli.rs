@@ -166,9 +166,6 @@ fn run(args: Vec<String>) -> Result<i32> {
         Err(e) => e.exit(),
     };
     let demo = cli.demo;
-    if !demo && !matches!(cli.cmd, Some(Cmd::Help | Cmd::Skill(_))) {
-        backend::active()?; // an unknown GV_PROVIDER is a usage error, not a confusing downstream one
-    }
 
     let mut opts = tui::Opts {
         picker: false,
@@ -244,8 +241,6 @@ fn connect(a: Action, project: &str, i: &model::Instance, demo: bool) -> Result<
         return Ok(0);
     }
 
-    // refuse before auth so an unsupported provider never prompts for a login it can't use
-    backend::provider::active()?.connect_ok()?;
     backend::ensure_auth(true)?;
     backend::run_action(a, project, i)
 }

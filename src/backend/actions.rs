@@ -27,11 +27,10 @@ fn live(l: &str) -> bool {
 /// # Errors
 /// If gcloud is not installed or cannot be spawned.
 pub fn run_action(a: Action, project: &str, i: &Instance) -> Result<i32> {
-    provider::active()?.connect_ok()?;
     match a {
         Action::Ssh | Action::SshIap => {
             let iap = a == Action::SshIap;
-            let prov = provider::active()?;
+            let prov = provider::active();
             let mut c = prov.ssh_fallback(project, i, iap);
             c.arg("--quiet");
             let mut child = match c.stdin(Stdio::inherit()).stderr(Stdio::piped()).spawn() {

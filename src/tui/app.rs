@@ -475,11 +475,6 @@ impl App {
 
     /// Connect to the selected VM, unless we already know it cannot work.
     fn act(&mut self, a: Action) -> Cmd {
-        if let Err(g) = current().connect_ok() {
-            self.pinned = false;
-            self.err = Some(Banner::new(g.title, g.hint));
-            return Cmd::None;
-        }
         let Some(i) = self.cur().cloned() else {
             return Cmd::None;
         };
@@ -512,10 +507,6 @@ impl App {
     }
 
     fn open_tunnel(&mut self) -> Cmd {
-        if let Err(g) = current().connect_ok() {
-            self.note = Some(format!("✕ {}", g.title));
-            return Cmd::None;
-        }
         let Some(i) = self.cur().cloned() else {
             return Cmd::None;
         };

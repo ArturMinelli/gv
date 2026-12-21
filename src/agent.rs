@@ -111,14 +111,6 @@ fn one_line(s: &str) -> String {
     format!("{}: {}", f.title, f.hint)
 }
 
-/// Refuses connect commands (exec, cp, tunnel) while the active provider is listing-only.
-fn connect_ok() -> Result<(), AgentError> {
-    backend::active()
-        .map_err(lift)?
-        .connect_ok()
-        .map_err(|e| lift(e.into()))
-}
-
 fn auth() -> Result<(), AgentError> {
     backend::ensure_auth(false).map_err(|_| err(5, "auth", auth_msg()))
 }
@@ -327,13 +319,12 @@ fn exec(
         ));
     }
     let p = project_of(project)?;
-    connect_ok()?;
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
     check_name(&i.zone, &labels().region_col.to_lowercase())?;
     running(&i)?;
-    let prov = backend::active().map_err(lift)?;
+    let prov = backend::active();
     run_child(prov.exec_cmd(&p, &i, &cmd.join(" ")), timeout)
 }
 
@@ -386,7 +377,6 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
             ));
         }
     }
-    connect_ok()?;
     auth()?;
     let i = resolve_vm(&p, vm, true, true)?;
     check_name(&i.name, "VM name")?;
@@ -398,7 +388,7 @@ fn cp(src: &str, dst: &str, project: Option<String>) -> Result<i32, AgentError> 
         None if s.contains(':') && !s.starts_with('/') => format!("./{s}"),
         None => s.to_string(),
     };
-    let prov = backend::active().map_err(lift)?;
+    let prov = backend::active();
     run_child(prov.cp_cmd(&p, &i, &fix(src, rs), &fix(dst, rd)), None)
 }
 
@@ -440,10 +430,7 @@ fn dispatch(c: Cmd) -> Result<i32, AgentError> {
 
 /// Entry point; returns the process exit code.
 pub fn run(args: &[String]) -> i32 {
-    let known = backend::active()
-        .map(|_| ())
-        .map_err(|e| err(2, "usage", format!("{e:#}")));
-    match known.and_then(|_| parse(args)).and_then(dispatch) {
+    match parse(args).and_then(dispatch) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("{}", e.json());

@@ -228,6 +228,9 @@ mod tests {
         fn start_hint(&self, _vm: &str, _zone: &str) -> String {
             unimplemented!()
         }
+        fn proxy_ok(&self, _: &[String]) -> bool {
+            false
+        }
         fn projects(&self) -> anyhow::Result<Vec<crate::model::Project>> {
             unimplemented!()
         }

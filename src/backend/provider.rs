@@ -1,9 +1,8 @@
-//! The cloud behind gv. Each provider is a unit struct registered in [`all`]; [`active`] picks
-//! one by the `GV_PROVIDER` env var (default `gcp`).
-use crate::backend::aws::Aws;
+//! The cloud behind gv. GCP is the only provider: [`Gcp`] implements [`Provider`], and [`active`]
+//! returns it.
 use crate::backend::errors::Friendly;
 use crate::backend::gcloud::Gcp;
-use crate::model::{GvError, Instance, Project, Usage};
+use crate::model::{Instance, Project};
 use crate::tui::Banner;
 use anyhow::Result;
 use std::{process::Command, sync::atomic::AtomicU32};
@@ -34,9 +33,9 @@ pub struct Labels {
     pub set_scope_cmd: &'static str,
 }
 
-/// One cloud backend. Everything that talks to a cloud goes through this trait.
+/// The cloud backend. Everything that talks to a cloud goes through this trait.
 pub trait Provider: Sync {
-    /// Stable id, also the `GV_PROVIDER` value and the cache subdirectory name.
+    /// Stable id, also the cache subdirectory name and the value stored in tunnel records.
     fn id(&self) -> &'static str;
     /// UI wording for this provider.
     fn labels(&self) -> &'static Labels;
@@ -56,156 +55,81 @@ pub trait Provider: Sync {
     fn is_auth(&self, stderr: &str) -> bool;
     /// True when `s` is a safe project or instance name (never starts with `-`).
     fn name_ok(&self, s: &str) -> bool;
-    /// Gate for the connect side: `Err` while the provider can only list. Connect call sites must check it first.
-    fn connect_ok(&self) -> Result<(), GvError> {
-        Ok(())
-    }
     /// Asks the CLI for the ssh argv of VM `i` (`alt` = the proxied transport); Ok(None) = use the
     /// fallback flow. The result is not checked: the caller must run `argv_ok` before caching or running it.
     fn ssh_resolve(
         &self,
-        _p: &str,
-        _i: &Instance,
-        _alt: bool,
-        _pid: &AtomicU32,
-    ) -> Result<Option<Vec<String>>, String> {
-        Err(format!("not supported by {} yet", self.id()))
-    }
-    /// The CLI's interactive ssh command for VM `i`. Default is a no-op `false`: only reachable past [`Provider::connect_ok`].
-    fn ssh_fallback(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
-        Command::new("false")
-    }
+        p: &str,
+        i: &Instance,
+        alt: bool,
+        pid: &AtomicU32,
+    ) -> Result<Option<Vec<String>>, String>;
+    /// The CLI's interactive ssh command for VM `i`.
+    fn ssh_fallback(&self, p: &str, i: &Instance, alt: bool) -> Command;
     /// [`Provider::ssh_fallback`] that attaches to the ssh master the preflight opened.
-    fn ssh_attach(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
-        Command::new("false")
-    }
+    fn ssh_attach(&self, p: &str, i: &Instance, alt: bool) -> Command;
     /// [`Provider::ssh_fallback`] that opens the ssh master (non-interactive `true`).
-    fn ssh_warm(&self, _p: &str, _i: &Instance, _alt: bool) -> Command {
-        Command::new("false")
-    }
-    /// True when the ProxyCommand `words` is allowed. Fail-closed: a provider that declares nothing rejects all.
-    fn proxy_ok(&self, _words: &[String]) -> bool {
-        false
-    }
-    /// Runs `cmd` (one joined string) on VM `i` over non-interactive ssh. Default: no-op `false` (see [`Provider::ssh_fallback`]).
-    fn exec_cmd(&self, _p: &str, _i: &Instance, _cmd: &str) -> Command {
-        Command::new("false")
-    }
-    /// Copies `src` to `dst` (already fixed up by the caller; one side is `<vm>:<path>`). Default: no-op `false`.
-    fn cp_cmd(&self, _p: &str, _i: &Instance, _src: &str, _dst: &str) -> Command {
-        Command::new("false")
-    }
+    fn ssh_warm(&self, p: &str, i: &Instance, alt: bool) -> Command;
+    /// True when the ProxyCommand `words` is allowed. Fail-closed: anything not explicitly allowed is rejected.
+    fn proxy_ok(&self, words: &[String]) -> bool;
+    /// Runs `cmd` (one joined string) on VM `i` over non-interactive ssh.
+    fn exec_cmd(&self, p: &str, i: &Instance, cmd: &str) -> Command;
+    /// Copies `src` to `dst` (already fixed up by the caller; one side is `<vm>:<path>`).
+    fn cp_cmd(&self, p: &str, i: &Instance, src: &str, dst: &str) -> Command;
     /// Shell command that starts the stopped VM `vm` in `zone`.
-    fn start_hint(&self, _vm: &str, _zone: &str) -> String {
-        String::new()
-    }
-    /// Forwards `local` to `remote` on VM `i`, staying in the foreground until killed. Default: no-op `false`.
-    fn tunnel_cmd(
-        &self,
-        _p: &str,
-        _i: &Instance,
-        _local: u16,
-        _remote: u16,
-        _alt: bool,
-    ) -> Command {
-        Command::new("false")
-    }
+    fn start_hint(&self, vm: &str, zone: &str) -> String;
+    /// Forwards `local` to `remote` on VM `i`, staying in the foreground until killed.
+    fn tunnel_cmd(&self, p: &str, i: &Instance, local: u16, remote: u16, alt: bool) -> Command;
     /// The argument that identifies a forward's process; `is_alive` looks for it exactly.
-    fn tunnel_marker(&self, _local: u16, _remote: u16) -> String {
-        String::new()
-    }
+    fn tunnel_marker(&self, local: u16, remote: u16) -> String;
     /// Banner for a failed ssh session with exit `code`; None = not a failure.
     fn classify(
         &self,
-        _i: &Instance,
-        _alt: bool,
-        _direct_ok: bool,
-        _code: Option<i32>,
-        _stderr: &str,
-    ) -> Option<Banner> {
-        None
-    }
+        i: &Instance,
+        alt: bool,
+        direct_ok: bool,
+        code: Option<i32>,
+        stderr: &str,
+    ) -> Option<Banner>;
     /// True when `e` must not be retried with a fresh resolve.
-    fn final_error(&self, _e: &str) -> bool {
-        true
-    }
+    fn final_error(&self, e: &str) -> bool;
     /// Stderr lines that `tail_detail` drops.
-    fn noise(&self) -> &'static [&'static str] {
-        &[]
-    }
+    fn noise(&self) -> &'static [&'static str];
 }
 
-static ALL: &[&dyn Provider] = &[&Gcp, &Aws];
-
-/// Every registered provider.
-pub fn all() -> &'static [&'static dyn Provider] {
-    ALL
-}
-
-/// The provider with this id, if registered.
+/// The provider id, and the lookup `tunnel` records use to find their provider again.
 pub fn get(id: &str) -> Option<&'static dyn Provider> {
-    all().iter().copied().find(|p| p.id() == id)
+    (id == Gcp.id()).then_some(&Gcp as &dyn Provider)
 }
 
-/// The provider named by `GV_PROVIDER` (default `gcp`); an unknown id is a [`Usage`] error.
-pub fn active() -> Result<&'static dyn Provider> {
-    let id = std::env::var("GV_PROVIDER")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "gcp".into());
-    get(&id).ok_or_else(|| {
-        let ids: Vec<_> = all().iter().map(|p| p.id()).collect();
-        Usage(format!(
-            "unknown provider {id:?} in GV_PROVIDER; valid: {}",
-            ids.join(", ")
-        ))
-        .into()
-    })
+/// The active provider: always GCP.
+pub fn active() -> &'static dyn Provider {
+    &Gcp
 }
 
-/// The active provider, or the first registered one when `GV_PROVIDER` is unknown (UI wording only;
-/// `gv` and the agent commands reject an unknown provider up front).
+/// Same as [`active`]; kept for the UI call sites that name it `current`.
 pub fn current() -> &'static dyn Provider {
-    active().unwrap_or_else(|_| all()[0])
+    active()
 }
 
-/// [`Provider::labels`] of [`current`].
+/// [`Provider::labels`] of [`active`].
 pub fn labels() -> &'static Labels {
-    current().labels()
+    active().labels()
 }
 
-/// [`Provider::friendly`] for the active provider. An unknown provider is reported as the title.
+/// [`Provider::friendly`] for the active provider.
 pub fn friendly(stderr: &str) -> Friendly {
-    match active() {
-        Ok(p) => p.friendly(stderr),
-        Err(e) => Friendly {
-            title: format!("{e:#}"),
-            hint: String::new(),
-        },
-    }
+    active().friendly(stderr)
 }
 
-/// [`Provider::is_auth`] for the active provider; an unknown provider is never an auth error.
+/// [`Provider::is_auth`] for the active provider.
 pub fn is_auth(stderr: &str) -> bool {
-    active().is_ok_and(|p| p.is_auth(stderr))
+    active().is_auth(stderr)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn registry_ids_are_unique_and_gcp_resolves() {
-        let ids: Vec<_> = all().iter().map(|p| p.id()).collect();
-        let mut sorted = ids.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), ids.len());
-        assert_eq!(get("gcp").map(|p| p.id()), Some("gcp"));
-        assert_eq!(get("aws").map(|p| p.id()), Some("aws"));
-        assert_eq!(all()[0].id(), "gcp"); // gcp stays the default
-        assert!(get("nope").is_none());
-    }
 
     #[test]
     fn old_instance_json_still_deserializes() {

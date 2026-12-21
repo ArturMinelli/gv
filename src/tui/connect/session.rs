@@ -21,10 +21,9 @@ pub(in crate::tui) fn run_ssh(
     i: &Instance,
     direct_ok: bool,
 ) -> Option<(Banner, String)> {
-    let prov = backend::active().ok()?; // connect() already rejected an unknown provider
     run_session(
         term,
-        prov.ssh_attach(project, i, a == Action::SshIap),
+        backend::active().ssh_attach(project, i, a == Action::SshIap),
         a,
         i,
         direct_ok,

@@ -46,21 +46,9 @@ pub(super) fn tunnels_dir() -> Option<PathBuf> {
     fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
 }
 
-/// Per-provider cache dir: `gcp` keeps the top level (where earlier releases wrote), others get
-/// `<cache>/gv/<id>`; created and trust-checked like [`tunnels_dir`].
-fn pdir(id: &str) -> Option<PathBuf> {
-    let d = dir()?;
-    if id == "gcp" {
-        return Some(d);
-    }
-    let d = d.join(id);
-    let _ = fs::DirBuilder::new().mode(0o700).create(&d);
-    fsutil::private_dir(&d, fsutil::my_uid()).then_some(d)
-}
-
-/// [`pdir`] for the active provider.
+/// Where the provider cache files live: the top level, as earlier releases wrote them.
 fn here() -> Option<PathBuf> {
-    pdir(provider::active().ok()?.id())
+    dir()
 }
 
 /// Serializes tests that set the process-global `XDG_CACHE_HOME`.
@@ -125,10 +113,9 @@ fn inst_file(project: &str) -> Option<PathBuf> {
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || "-_.".contains(c) {
-                c.to_string()
+                c
             } else {
-                // hex, not `_`: AWS profiles `a@b` and `a+b` must not share one cache file
-                format!("~{:02x}", c as u32)
+                '_'
             }
         })
         .collect();
@@ -137,13 +124,13 @@ fn inst_file(project: &str) -> Option<PathBuf> {
 
 /// Cached projects and the cache file's age, or `None` on a miss or unreadable file.
 pub fn cached_projects() -> Option<(Vec<Project>, Duration)> {
-    let a = provider::active().ok()?;
+    let a = provider::active();
     let (p, age) = load::<Vec<Project>>(&here()?.join("projects.json"))?;
     Some((keep(p, |p| a.name_ok(&p.id) && short(&p.name)), age))
 }
 /// Cached instances of `project` and the cache file's age; invalid entries are filtered out.
 pub fn cached_instances(project: &str) -> Option<(Vec<Instance>, Duration)> {
-    let a = provider::active().ok()?;
+    let a = provider::active();
     let (i, age) = load::<Vec<Instance>>(&inst_file(project)?)?;
     let ok = |i: &Instance| {
         a.name_ok(&i.name)
@@ -170,7 +157,7 @@ pub fn store_instances(project: &str, i: &[Instance]) {
 
 /// The project last opened in the TUI (`last-project.json`), if it is still a valid name.
 pub fn last_project() -> Option<String> {
-    let a = provider::active().ok()?;
+    let a = provider::active();
     load::<String>(&here()?.join("last-project.json"))
         .map(|(p, _)| p)
         .filter(|p| a.name_ok(p))
@@ -195,9 +182,7 @@ fn load_argv() -> Vec<(String, Vec<String>)> {
     else {
         return vec![];
     };
-    let Ok(p) = provider::active() else {
-        return vec![];
-    };
+    let p = provider::active();
     v.retain(|(k, a)| short(k) && argv_ok(a, p));
     v.truncate(MAX_ARGV);
     v
@@ -232,7 +217,7 @@ pub fn cached_argv(key: &str) -> Option<Vec<String>> {
 /// Remember the ssh argv for `key`. Ignored unless the argv passes the safety check
 /// (see [`argv_ok`]); this is what makes replaying it safe.
 pub fn store_argv(key: &str, argv: &[String]) {
-    if short(key) && provider::active().is_ok_and(|p| argv_ok(argv, p)) {
+    if short(key) && argv_ok(argv, provider::active()) {
         save_argv(&put_argv(load_argv(), key, Some(argv.to_vec())))
     }
 }
@@ -297,7 +282,7 @@ mod tests {
         ] {
             w600(&d.join("gv").join("projects.json"), bad);
             assert!(cached_projects().is_none());
-            w600(&d.join("gv").join("instances-proj~2fx.json"), bad);
+            w600(&d.join("gv").join("instances-proj_x.json"), bad);
             assert!(cached_instances("proj/x").is_none());
         }
         store_projects(&p);
@@ -337,19 +322,6 @@ mod tests {
         assert!(cached_projects().is_none());
         store_projects(&p); // no-op, never panics
         assert!(fs::symlink_metadata(&g).unwrap().file_type().is_symlink());
-        let _ = fs::remove_dir_all(&d);
-    }
-
-    #[test]
-    fn other_providers_get_their_own_dir() {
-        let _g = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let d = std::env::temp_dir().join(format!("gv-pdir-test-{}", std::process::id()));
-        unsafe { std::env::set_var("XDG_CACHE_HOME", &d) };
-        let gcp = pdir("gcp").unwrap();
-        let other = pdir("aws").unwrap();
-        assert_eq!(gcp, dir().unwrap());
-        assert_eq!(other, gcp.join("aws"));
-        assert_ne!(gcp.join("projects.json"), other.join("projects.json"));
         let _ = fs::remove_dir_all(&d);
     }
 

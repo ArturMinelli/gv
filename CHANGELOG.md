@@ -4,10 +4,6 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
-### Added
-- `GV_PROVIDER` env var selects the cloud provider (default `gcp`; an unknown value is rejected with a usage error).
-- Added AWS provider (listing and auth only, `GV_PROVIDER=aws`).
-
 ### Changed
 - Internal: cloud access moved behind a `Provider` trait (`src/backend/provider.rs`), with GCP as the only implementation. No user-visible change for GCP.
 - `gv ssh` passes `--quiet` after `--tunnel-through-iap` instead of before it. Same behaviour; only the argument order differs.

@@ -14,11 +14,7 @@ pub(super) fn ssh_failure(
     code: Option<i32>,
     stderr: &str,
 ) -> Option<Banner> {
-    let Ok(prov) = backend::provider::active() else {
-        let f = backend::provider::friendly(stderr);
-        return (code != Some(0)).then(|| Banner::new(f.title, f.hint));
-    };
-    prov.classify(i, a == Action::SshIap, direct_ok, code, stderr)
+    backend::provider::active().classify(i, a == Action::SshIap, direct_ok, code, stderr)
 }
 
 /// Banner for a failed connection attempt (raw stderr).
@@ -32,7 +28,7 @@ pub(in crate::tui) fn fail_banner(a: Action, i: &Instance, direct_ok: bool, err:
 /// Last 3 informative stderr lines for the detail block: noise (tracebacks, python/gcloud chatter, URLs) dropped,
 /// dotted exception prefixes stripped, control-stripped and capped.
 pub(in crate::tui) fn tail_detail(err: &str) -> String {
-    let noise = backend::provider::active().map_or(&[][..], |p| p.noise());
+    let noise = backend::provider::active().noise();
     let clean = backend::errors::strip_controls(err);
     let keep = |l: &&str| {
         let t = l.trim();

@@ -13,7 +13,6 @@
 //! [`GvError`](crate::model::GvError) that can be recovered with `downcast_ref`.
 
 mod actions;
-mod aws;
 mod cache;
 pub mod errors;
 pub(crate) mod fsutil;
@@ -43,25 +42,25 @@ pub use proc::scrub_locale;
 
 /// Projects from the active provider.
 pub fn fetch_projects() -> Result<Vec<Project>> {
-    active()?.projects()
+    active().projects()
 }
 /// Instances of `project` from the active provider.
 pub fn fetch_instances(project: &str) -> Result<Vec<Instance>> {
-    active()?.instances(project)
+    active().instances(project)
 }
 /// The active provider's current project.
 pub fn current_project() -> Option<String> {
-    active().ok()?.current_project()
+    active().current_project()
 }
 /// Makes `id` the active provider's current project.
 pub fn set_project(id: &str) -> Result<()> {
-    active()?.set_project(id)
+    active().set_project(id)
 }
 /// Makes sure the active provider is signed in.
 pub fn ensure_auth(interactive: bool) -> Result<()> {
-    active()?.ensure_auth(interactive)
+    active().ensure_auth(interactive)
 }
 /// Whether `s` is a safe name for the active provider.
 pub fn name_ok(s: &str) -> bool {
-    active().is_ok_and(|p| p.name_ok(s))
+    active().name_ok(s)
 }

@@ -34,7 +34,7 @@ pub(super) fn connect(
     id: u64,
     known: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
-    let prov = backend::active().map_err(|e| format!("{e:#}"))?;
+    let prov = backend::active();
     let alt = a == Action::SshIap;
     let key = argv_key(a, project, i);
     let stage = |s| {
@@ -91,10 +91,13 @@ pub(super) fn preflight(
 /// Silent dry-run so the first Enter is fast; only stores the argv (Msg::Prefetched just frees the slot).
 pub(super) fn prefetch(tx: Sender<Msg>, a: Action, project: String, i: Instance) {
     std::thread::spawn(move || {
-        if let Ok(prov) = backend::active()
-            && let Ok(Some(argv)) =
-                resolve(prov, &project, &i, a == Action::SshIap, &AtomicU32::new(0))
-        {
+        if let Ok(Some(argv)) = resolve(
+            backend::active(),
+            &project,
+            &i,
+            a == Action::SshIap,
+            &AtomicU32::new(0),
+        ) {
             backend::store_argv(&argv_key(a, &project, &i), &argv);
         }
         let _ = tx.send(Msg::Prefetched);
