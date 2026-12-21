@@ -14,7 +14,7 @@
 
 mod actions;
 mod aws;
-pub(crate) mod cache;
+mod cache;
 pub mod errors;
 pub(crate) mod fsutil;
 mod gcloud;
